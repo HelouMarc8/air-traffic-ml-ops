@@ -1,0 +1,10 @@
+
+credentials.json
+data/raw/
+
+.venv/
+__pycache__/
+*.pyc
+.DS_Store
+.env
+data/
