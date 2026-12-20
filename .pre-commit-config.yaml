@@ -1,0 +1,15 @@
+# Install once per clone: uv run pre-commit install
+# Hook versions are pinned by commit SHA. Keep ruff-pre-commit at the same version as the
+# ruff pin in pyproject.toml (dev group).
+repos:
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    rev: 38633d9dcfcefeec97cfd6ca7d3466f08dd696d4 # frozen: v0.17.7
+    hooks:
+      - id: ruff-check
+        args: [--fix]
+      - id: ruff-format
+
+  - repo: https://github.com/gitleaks/gitleaks
+    rev: 83d9cd684c87d95d656c1458ef04895a7f1cbd8e # frozen: v8.30.1
+    hooks:
+      - id: gitleaks

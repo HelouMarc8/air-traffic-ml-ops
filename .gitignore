@@ -1,10 +1,46 @@
-
-credentials.json
-data/raw/
-
-.venv/
+# Python
 __pycache__/
-*.pyc
-.DS_Store
+*.py[cod]
+*.egg-info/
+build/
+dist/
+
+# Environments and secrets
+.venv/
 .env
+.env.*
+!.env.example
+
+# Tooling caches and reports
+.pytest_cache/
+.ruff_cache/
+.coverage
+.coverage.*
+coverage.xml
+htmlcov/
+
+# Spark local-mode output
+spark-warehouse/
+metastore_db/
+derby.log
+
+# MLflow (local server)
+mlflow.db
+mlruns/
+mlartifacts/
+
+# Data: raw collection and exported datasets stay out of Git (tracked by SHA-256 instead)
 data/
+exports/
+*.parquet
+
+# Gitleaks reports
+gitleaks-report.*
+
+# OS / editors
+.DS_Store
+.idea/
+.vscode/
+
+# OpenSky credentials
+credentials.json
