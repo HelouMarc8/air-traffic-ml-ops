@@ -3,6 +3,9 @@
 Tests use small synthetic data and a local SparkSession only: no Kafka, OpenSky or MLflow server.
 """
 
+import os
+import sys
+
 import pytest
 
 
@@ -10,6 +13,10 @@ import pytest
 def spark():
     """A single-threaded local SparkSession shared by the whole test run."""
     pyspark_sql = pytest.importorskip("pyspark.sql")
+    # Use the locked pyspark and this interpreter, whatever the shell exports: a global SPARK_HOME
+    # or PYSPARK_PYTHON would run another Spark build or a Python worker of a different version.
+    os.environ.pop("SPARK_HOME", None)
+    os.environ["PYSPARK_PYTHON"] = sys.executable
 
     session = (
         pyspark_sql.SparkSession.builder.master("local[1]")
