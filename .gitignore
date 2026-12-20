@@ -31,6 +31,7 @@ mlartifacts/
 
 # Data: raw collection and exported datasets stay out of Git (tracked by SHA-256 instead)
 data/
+opensky_dataset/
 exports/
 *.parquet
 
