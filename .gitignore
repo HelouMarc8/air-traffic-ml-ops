@@ -41,3 +41,6 @@ gitleaks-report.*
 .DS_Store
 .idea/
 .vscode/
+
+# OpenSky credentials
+credentials.json

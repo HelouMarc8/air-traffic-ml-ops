@@ -4,7 +4,9 @@ version = "0.1.0"
 description = "Air traffic forecasting over the Paris area: MLOps final project."
 readme = "README.md"
 requires-python = ">=3.12,<3.13"
-dependencies = []
+dependencies = [
+    "requests>=2.34.2",
+]
 
 [dependency-groups]
 dev = [
