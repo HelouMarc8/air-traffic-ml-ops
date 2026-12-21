@@ -38,7 +38,7 @@ Starting on model training? Read [docs/TRAINING_HANDOFF.md](docs/TRAINING_HANDOF
 ```bash
 uv run mlflow server --backend-store-uri sqlite:///mlflow.db \
   --artifacts-destination ./mlartifacts --port 5001        # in another terminal
-uv run --locked python -m airspace.train                   # add --no-mlflow to skip logging
+uv run --locked python -m airspace.train
 ```
 
 This reads the curated series, builds lag and time-of-day features, splits by time (first 80% to
@@ -47,7 +47,7 @@ persistence baseline on the same test rows. Each candidate is one MLflow run in 
 `airborne-forecast` experiment, tagged with the data's `content_sha256` and the git commit. The
 best candidate that beats persistence on MAE is registered as `airborne-forecaster@champion`.
 Settings come from `DATA_DIR`, `MLFLOW_TRACKING_URI` (default `http://127.0.0.1:5001`) and
-`GIT_COMMIT` (for images without `.git`).
+`GIT_COMMIT`.
 
 ## Notebooks
 
