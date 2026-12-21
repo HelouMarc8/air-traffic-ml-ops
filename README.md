@@ -21,3 +21,21 @@ uv run --locked pip-audit
 
 CI (`.github/workflows/ci.yml`) runs lint, tests, the dependency audit and a Gitleaks secret
 scan on every pull request and push to `main`. See [docs/CI_SECURITY_PLAN.md](docs/CI_SECURITY_PLAN.md).
+
+## Curate the collected snapshots
+
+```bash
+uv run --locked python -m airspace.curate --raw opensky_dataset   # default --raw: data/raw
+```
+
+This writes `data/curated/airborne_15min.parquet`, a 15-minute series of airborne aircraft, and
+`airborne_15min.manifest.json`, which records the SHA-256 of every raw file and of the output.
+Paths can also come from `DATA_DIR` and `RAW_DIR`, which is how a container passes them.
+Starting on model training? Read [docs/TRAINING_HANDOFF.md](docs/TRAINING_HANDOFF.md) first.
+
+## Notebooks
+
+`notebooks/01_opensky_eda.ipynb` explores the collected snapshots: coverage and gaps, data
+quality, the airborne-count target series and the persistence baseline. It reads
+`opensky_dataset/` (or `data/raw/`), needs the `ml` and `notebooks` dependency groups
+(`uv sync --locked --all-groups`) and runs on the `.venv` kernel.
