@@ -1,0 +1,36 @@
+# Keep the build context small and free of secrets and data. See docs/initial-project-plan.md, 7.2.
+
+# Secrets: never copy these into an image
+credentials.json
+.env
+.env.*
+
+# Data and experiment outputs (the model reaches containers through MLflow, not the image)
+data/
+opensky_dataset/
+exports/
+*.parquet
+mlflow.db
+mlruns/
+mlartifacts/
+spark-warehouse/
+metastore_db/
+derby.log
+
+# Development only
+.git/
+.github/
+.venv/
+notebooks/
+tests/
+docs/
+.pytest_cache/
+.ruff_cache/
+.coverage
+.coverage.*
+htmlcov/
+__pycache__/
+*.py[cod]
+.DS_Store
+.idea/
+.vscode/

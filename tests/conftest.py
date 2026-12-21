@@ -13,6 +13,10 @@ import pytest
 def spark():
     """A single-threaded local SparkSession shared by the whole test run."""
     pyspark_sql = pytest.importorskip("pyspark.sql")
+    # Use the locked pyspark and this interpreter, whatever the shell exports: a global SPARK_HOME
+    # or PYSPARK_PYTHON would run another Spark build or a Python worker of a different version.
+    os.environ.pop("SPARK_HOME", None)
+    os.environ["PYSPARK_PYTHON"] = sys.executable
 
     # Run Spark workers with the project's Python. Otherwise Spark looks up "python3" on PATH,
     # which on Windows is the Microsoft Store alias, and the worker never connects back.
