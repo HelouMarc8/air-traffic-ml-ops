@@ -18,11 +18,6 @@ def spark():
     os.environ.pop("SPARK_HOME", None)
     os.environ["PYSPARK_PYTHON"] = sys.executable
 
-    # Run Spark workers with the project's Python. Otherwise Spark looks up "python3" on PATH,
-    # which on Windows is the Microsoft Store alias, and the worker never connects back.
-    os.environ.setdefault("PYSPARK_PYTHON", sys.executable)
-    os.environ.setdefault("PYSPARK_DRIVER_PYTHON", sys.executable)
-
     session = (
         pyspark_sql.SparkSession.builder.master("local[1]")
         .appName("airspace-monitor-tests")
