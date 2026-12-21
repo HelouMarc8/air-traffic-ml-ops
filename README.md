@@ -33,6 +33,22 @@ This writes `data/curated/airborne_15min.parquet`, a 15-minute series of airborn
 Paths can also come from `DATA_DIR` and `RAW_DIR`, which is how a container passes them.
 Starting on model training? Read [docs/TRAINING_HANDOFF.md](docs/TRAINING_HANDOFF.md) first.
 
+## Train the 30-minute forecaster
+
+```bash
+uv run mlflow server --backend-store-uri sqlite:///mlflow.db \
+  --artifacts-destination ./mlartifacts --port 5001        # in another terminal
+uv run --locked python -m airspace.train                   # add --no-mlflow to skip logging
+```
+
+This reads the curated series, builds lag and time-of-day features, splits by time (first 80% to
+train), and compares linear regression, a random forest and gradient-boosted trees with the
+persistence baseline on the same test rows. Each candidate is one MLflow run in the
+`airborne-forecast` experiment, tagged with the data's `content_sha256` and the git commit. The
+best candidate that beats persistence on MAE is registered as `airborne-forecaster@champion`.
+Settings come from `DATA_DIR`, `MLFLOW_TRACKING_URI` (default `http://127.0.0.1:5001`) and
+`GIT_COMMIT` (for images without `.git`).
+
 ## Notebooks
 
 `notebooks/01_opensky_eda.ipynb` explores the collected snapshots: coverage and gaps, data

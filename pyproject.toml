@@ -17,6 +17,7 @@ dev = [
     "ruff==0.17.7",
 ]
 ml = [
+    "mlflow==3.19.0",
     "pyspark==4.0.5",
 ]
 dashboard = []
