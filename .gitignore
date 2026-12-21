@@ -26,6 +26,7 @@ derby.log
 
 # MLflow (local server)
 mlflow.db
+mlflow.db-*
 mlruns/
 mlartifacts/
 

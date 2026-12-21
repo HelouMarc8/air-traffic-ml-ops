@@ -11,6 +11,7 @@ from pathlib import Path
 
 import mlflow
 import mlflow.spark
+from mlflow.models import infer_signature
 from pyspark.ml import Pipeline
 from pyspark.ml.evaluation import RegressionEvaluator
 from pyspark.ml.feature import SQLTransformer, StandardScaler, VectorAssembler
@@ -23,6 +24,9 @@ from airspace.spark import get_spark
 HORIZON = 2  # 2 buckets of 15 minutes = 30 minutes
 FEATURES = ["current", "lag_1", "lag_2", "lag_3", "lag_4", "diff_1", "diff_2", "tod_sin", "tod_cos"]
 MODEL_NAME = "airborne-forecaster"
+ALIAS = "candidate"
+SEED = 42
+TRAIN_FRACTION = 0.8
 
 
 def build_features(series):
@@ -48,13 +52,13 @@ def build_features(series):
     return df.dropna(subset=FEATURES + ["target"]).orderBy("t")
 
 
-def time_split(df, train_fraction=0.8):
-    """First 80% of rows to train. The test set starts after the last training target."""
+def time_split(df, train_fraction=TRAIN_FRACTION):
+    """First 80% of rows to train. Validation starts after the last training target."""
     times = [row["t"] for row in df.select("t").collect()]
     last_train = times[int(len(times) * train_fraction) - 1]
     train = df.filter(F.col("t") <= last_train)
-    test = df.filter(F.col("t") >= last_train + HORIZON * 15 * 60)
-    return train, test
+    valid = df.filter(F.col("t") >= last_train + HORIZON * 15 * 60)
+    return train, valid
 
 
 def make_pipeline(model):
@@ -73,8 +77,18 @@ def evaluate(predictions):
     scores = {}
     for metric in ["mae", "rmse", "r2"]:
         evaluator = RegressionEvaluator(labelCol="target", predictionCol="prediction")
-        scores[metric] = evaluator.setMetricName(metric).evaluate(predictions)
+        scores[f"val_{metric}"] = evaluator.setMetricName(metric).evaluate(predictions)
     return scores
+
+
+def period(df):
+    """First and last bucket (UTC) and number of rows of a split."""
+    row = df.agg(
+        F.date_format(F.min("bucket_start"), "yyyy-MM-dd HH:mm").alias("first"),
+        F.date_format(F.max("bucket_start"), "yyyy-MM-dd HH:mm").alias("last"),
+        F.count("*").alias("rows"),
+    ).first()
+    return {"first_utc": row["first"], "last_utc": row["last"], "rows": row["rows"]}
 
 
 def git_commit():
@@ -96,50 +110,82 @@ def main():
 
     spark = get_spark("airspace-train")
     df = build_features(spark.read.parquet(str(data_file))).cache()
-    train, test = time_split(df)
-    print(f"Train rows: {train.count()}, test rows: {test.count()}")
+    train, valid = time_split(df)
+    print(f"Train rows: {train.count()}, validation rows: {valid.count()}")
 
     # Baseline: the forecast is the current value.
-    baseline = evaluate(test.withColumn("prediction", F.col("current")))
-    print(f"persistence      MAE {baseline['mae']:.1f}")
+    baseline = evaluate(valid.withColumn("prediction", F.col("current")))
+    print(f"persistence      MAE {baseline['val_mae']:.1f}")
+
+    # What produced the results: saved as provenance.json in every run.
+    provenance = {
+        "data_sha256": manifest["output"]["content_sha256"],
+        "raw_inputs_sha256": manifest["inputs_sha256"],
+        "features": FEATURES,
+        "target": "airborne aircraft 30 minutes ahead",
+        "train": period(train),
+        "validation": period(valid),
+        "selection": "lowest val_mae, and it must beat persistence",
+        "persistence": baseline,
+    }
+    columns = ["bucket_start", *FEATURES, "target"]
+    train_dataset = mlflow.data.from_pandas(
+        train.select(columns).toPandas(), name="airborne_train", targets="target"
+    )
+    valid_dataset = mlflow.data.from_pandas(
+        valid.select(columns).toPandas(), name="airborne_validation", targets="target"
+    )
 
     args = {"featuresCol": "scaled", "labelCol": "delta", "predictionCol": "pred_delta"}
+    settings = {
+        "linear_regression": {"regParam": 0.1},
+        "random_forest": {"numTrees": 100, "maxDepth": 4, "seed": SEED},
+        "gbt": {"maxIter": 50, "maxDepth": 3, "seed": SEED},
+    }
     models = {
-        "linear_regression": LinearRegression(regParam=0.1, **args),
-        "random_forest": RandomForestRegressor(numTrees=100, maxDepth=4, seed=42, **args),
-        "gbt": GBTRegressor(maxIter=50, maxDepth=3, seed=42, **args),
+        "linear_regression": LinearRegression(**settings["linear_regression"], **args),
+        "random_forest": RandomForestRegressor(**settings["random_forest"], **args),
+        "gbt": GBTRegressor(**settings["gbt"], **args),
     }
 
-    best_name, best_mae, best_run = None, baseline["mae"], None
+    best_name, best_mae, best_uri = None, baseline["val_mae"], None
     for name, model in models.items():
         with mlflow.start_run(run_name=name) as run:
-            fitted = make_pipeline(model).fit(train)
-            scores = evaluate(fitted.transform(test))
-            print(f"{name:<16} MAE {scores['mae']:.1f}")
+            mlflow.log_params({"model_type": name, **settings[name]})
+            mlflow.log_params({"horizon_minutes": 30, "train_fraction": TRAIN_FRACTION})
+            mlflow.set_tags(
+                {
+                    "git_commit": os.environ.get("GIT_COMMIT") or git_commit(),
+                    "data_sha256": manifest["output"]["content_sha256"],
+                }
+            )
+            mlflow.log_input(train_dataset, context="training")
+            mlflow.log_input(valid_dataset, context="validation")
 
-            mlflow.set_tag("git_commit", os.environ.get("GIT_COMMIT") or git_commit())
-            mlflow.set_tag("data_content_sha256", manifest["output"]["content_sha256"])
-            mlflow.set_tag("data_inputs_sha256", manifest["inputs_sha256"])
-            mlflow.log_param("model", name)
-            mlflow.log_param("train_first", train.agg(F.min("bucket_start")).first()[0])
-            mlflow.log_param("train_last", train.agg(F.max("bucket_start")).first()[0])
-            mlflow.log_param("test_first", test.agg(F.min("bucket_start")).first()[0])
-            mlflow.log_param("test_last", test.agg(F.max("bucket_start")).first()[0])
-            mlflow.log_metrics({f"test_{k}": v for k, v in scores.items()})
-            mlflow.log_metric("persistence_mae", baseline["mae"])
+            fitted = make_pipeline(model).fit(train)
+            predictions = fitted.transform(valid)
+            scores = evaluate(predictions)
+            mlflow.log_metrics({**scores, "persistence_mae": baseline["val_mae"]})
+            mlflow.log_dict(provenance, "provenance.json")
             mlflow.log_artifact(str(manifest_file))
-            mlflow.spark.log_model(fitted, artifact_path="model")
+
+            # The whole fitted pipeline is saved: scaling, model and adding the change back.
+            signature = infer_signature(
+                train.select(FEATURES).toPandas(), predictions.select("prediction").toPandas()
+            )
+            info = mlflow.spark.log_model(fitted, artifact_path="model", signature=signature)
+            print(f"{name:<16} MAE {scores['val_mae']:.1f}  run {run.info.run_id}")
 
             # Models are listed simplest first, so a tie keeps the simpler one.
-            if scores["mae"] < best_mae:
-                best_name, best_mae, best_run = name, scores["mae"], run.info.run_id
+            if scores["val_mae"] < best_mae:
+                best_name, best_mae, best_uri = name, scores["val_mae"], info.model_uri
 
-    if best_run is None:
+    if best_uri is None:
         print("No model beats persistence, nothing registered.")
     else:
-        version = mlflow.register_model(f"runs:/{best_run}/model", MODEL_NAME)
-        mlflow.MlflowClient().set_registered_model_alias(MODEL_NAME, "champion", version.version)
-        print(f"Best model: {best_name}, registered as {MODEL_NAME}@champion")
+        version = mlflow.register_model(best_uri, MODEL_NAME)
+        mlflow.MlflowClient().set_registered_model_alias(MODEL_NAME, ALIAS, version.version)
+        print(f"Best model: {best_name}, registered as {MODEL_NAME} v{version.version} @{ALIAS}")
 
     spark.stop()
 

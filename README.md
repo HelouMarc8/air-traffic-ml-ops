@@ -36,18 +36,34 @@ Starting on model training? Read [docs/TRAINING_HANDOFF.md](docs/TRAINING_HANDOF
 ## Train the 30-minute forecaster
 
 ```bash
-uv run mlflow server --backend-store-uri sqlite:///mlflow.db \
-  --artifacts-destination ./mlartifacts --port 5001        # in another terminal
-uv run --locked python -m airspace.train
+uv run mlflow server --host 127.0.0.1 --port 5001 \
+  --backend-store-uri sqlite:///mlflow.db --artifacts-destination ./mlartifacts   # terminal 1
+uv run --locked python -m airspace.train                                         # terminal 2
+uv run --locked python -m airspace.predict                                       # loads the model
 ```
 
-This reads the curated series, builds lag and time-of-day features, splits by time (first 80% to
-train), and compares linear regression, a random forest and gradient-boosted trees with the
-persistence baseline on the same test rows. Each candidate is one MLflow run in the
-`airborne-forecast` experiment, tagged with the data's `content_sha256` and the git commit. The
-best candidate that beats persistence on MAE is registered as `airborne-forecaster@champion`.
-Settings come from `DATA_DIR`, `MLFLOW_TRACKING_URI` (default `http://127.0.0.1:5001`) and
-`GIT_COMMIT`.
+`airspace.train` reads the curated series, builds lag and time-of-day features and splits by time
+(first 80% to train, the rest to validate). It compares linear regression, a random forest and
+gradient-boosted trees with the persistence baseline on the same validation rows. Each candidate
+is one run in the `airborne-forecast` experiment (http://127.0.0.1:5001) with:
+
+- **parameters:** model type and hyperparameters;
+- **metrics:** `val_mae`, `val_rmse`, `val_r2`, and `persistence_mae`;
+- **tags:** git commit and data SHA-256;
+- **datasets:** training and validation;
+- **artifacts:** `provenance.json`, the data manifest and the fitted pipeline.
+
+The model with the lowest `val_mae` that beats persistence is registered as
+`airborne-forecaster` with the alias `candidate`. `airspace.predict` loads it by that alias in a
+new process, without training.
+
+The metadata is in `mlflow.db` and the model files are in `mlartifacts/`. Both stay on your
+machine and out of Git, so run the training to get your own copy. Settings come from `DATA_DIR`,
+`MLFLOW_TRACKING_URI` and `GIT_COMMIT`.
+
+There is no separate test set yet: with 231 usable rows, the validation rows are also the ones used
+to choose the model, so the scores are a little optimistic. Keep a test set once there is a full
+week of data.
 
 ## Notebooks
 
