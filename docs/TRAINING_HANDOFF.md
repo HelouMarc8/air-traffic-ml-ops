@@ -116,7 +116,7 @@ them to `long` (epoch seconds) first if you need them in Python.
    - the git commit and the split boundaries (first and last bucket of each set);
    - the fitted `PipelineModel` (`mlflow.spark.log_model`).
 
-   Register the selected model as `airborne-forecaster` with the alias `champion`.
+   Register the selected model as `airborne-forecaster` with the alias `candidate`.
 
 7. **Container rules** (plan section 7.1). Take every path and URI from an environment variable
    with a local default: `DATA_DIR`, `MLFLOW_TRACKING_URI`. Run it as

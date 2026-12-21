@@ -141,7 +141,7 @@ OpenSky or MLflow server in tests.
 ## 7. Containers (required by the brief)
 
 The model artifact is never copied into an image. It lives in MLflow, and the forecast service
-downloads it from the registry (`models:/airborne-forecaster@champion`) when it starts. A new
+downloads it from the registry (`models:/airborne-forecaster@candidate`) when it starts. A new
 model therefore needs a restart, not a rebuild.
 
 ### 7.1 Container-ready code (applies from section 2 onwards)
@@ -220,7 +220,7 @@ than Helm; it is enough for one application. Do this section once section 7.2 wo
       writes scratch files there).
 - [ ] Load images with `kind load docker-image`, so no registry is needed locally. Use the
       commit-SHA tag with `imagePullPolicy: IfNotPresent`, never `latest`.
-- [ ] Model update without a rebuild: move the `champion` alias in MLflow, then
+- [ ] Model update without a rebuild: move the `candidate` alias in MLflow, then
       `kubectl -n airspace rollout restart deployment/forecast`. Show this in the demo.
 - [ ] `k8s/smoke.sh`: create the cluster, load the image, apply the manifests, run the training
       Job, wait for the rollout, port-forward, then `curl` `/health` and `/forecast`.
