@@ -57,8 +57,27 @@ The model with the lowest `val_mae` that beats persistence is registered as
 `airborne-forecaster` with the alias `candidate`. `airspace.predict` loads it by that alias in a
 new process, without training.
 
-The metadata is in `mlflow.db` and the model files are in `mlartifacts/`. Both stay on your
-machine and out of Git, so run the training to get your own copy. Settings come from `DATA_DIR`,
+### Recreate the models on another computer
+
+As in the TPs, `mlflow.db` and `mlartifacts/` are not in Git. To rebuild the same models:
+
+1. Install Java 17, clone the repo and run `uv sync --locked --all-groups`.
+2. Copy the raw snapshots (929 files) into `opensky_dataset/` and run the curation command above.
+   It should print the content SHA-256 `9522e304...8db7c`, which means you have the same data.
+3. Start the MLflow server and run `airspace.train`, then `airspace.predict`.
+
+You should get the same results:
+
+| Model | val_mae | val_rmse | val_r2 |
+|---|---:|---:|---:|
+| Persistence (baseline) | 30.2 | 44.0 | 0.895 |
+| Linear regression | 27.3 | 32.5 | 0.943 |
+| **Random forest (selected)** | **23.0** | **26.2** | **0.963** |
+| GBT | 26.7 | 30.4 | 0.950 |
+
+The metadata is in `mlflow.db` and the model files are in `mlartifacts/`. Keep both: you
+need the two of them to load a saved model. Restart the server from the same folder with the same
+command to find your runs again. Settings come from `DATA_DIR`,
 `MLFLOW_TRACKING_URI` and `GIT_COMMIT`.
 
 There is no separate test set yet: with 231 usable rows, the validation rows are also the ones used
