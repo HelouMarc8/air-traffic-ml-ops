@@ -5,8 +5,6 @@ needs the collected data, a download or an MLflow server.
 """
 
 import math
-import os
-import sys
 
 import pytest
 
@@ -22,12 +20,6 @@ from pyspark.sql import functions as F  # noqa: E402
 from airspace import train  # noqa: E402
 
 T0 = 1_797_000_300  # 2026-12-11T14:45:00Z
-
-# Spark writes files through Hadoop, which needs winutils.exe on Windows. CI runs on Linux.
-needs_spark_writes = pytest.mark.skipif(
-    sys.platform == "win32" and not os.environ.get("HADOOP_HOME"),
-    reason="Spark cannot write files on Windows without HADOOP_HOME; runs on Linux and in CI",
-)
 
 
 def make_series(spark, values):
@@ -84,7 +76,7 @@ def test_one_finite_forecast_per_input_row(fitted_pipeline, sample_features):
         assert row["prediction"] == pytest.approx(row["current"] + row["pred_delta"])
 
 
-@needs_spark_writes
+@pytest.mark.usefixtures("needs_spark_writes")
 def test_saved_pipeline_gives_the_same_forecasts(fitted_pipeline, sample_features, tmp_path):
     path = (tmp_path / "model").as_uri()
     fitted_pipeline.write().overwrite().save(path)

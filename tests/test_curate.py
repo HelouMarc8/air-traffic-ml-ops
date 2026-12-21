@@ -187,6 +187,7 @@ def test_resample_aligns_buckets_to_the_grid(spark):
 # --- end to end -----------------------------------------------------------------------------
 
 
+@pytest.mark.usefixtures("needs_spark_writes")
 def test_run_writes_parquet_and_manifest_and_is_deterministic(spark, raw_dir, tmp_path):
     write_snapshot(raw_dir, T0, [state("a", T0), state("b", T0 - 120)])
     write_snapshot(raw_dir, T0 + 150, [state("a", T0 + 150), state("c", T0 + 140)])

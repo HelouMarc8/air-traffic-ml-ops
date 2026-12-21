@@ -28,3 +28,10 @@ def spark():
     )
     yield session
     session.stop()
+
+
+@pytest.fixture
+def needs_spark_writes():
+    """Skip where Spark cannot write files: on Windows it needs Hadoop's winutils.exe."""
+    if sys.platform == "win32" and not os.environ.get("HADOOP_HOME"):
+        pytest.skip("Spark cannot write files on Windows without HADOOP_HOME; runs on Linux, in CI")
