@@ -6,7 +6,6 @@ Usage: python -m airspace.train   (start the MLflow server first, see README)
 import json
 import math
 import os
-import subprocess
 from pathlib import Path
 
 import mlflow
@@ -91,14 +90,6 @@ def period(df):
     return {"first_utc": row["first"], "last_utc": row["last"], "rows": row["rows"]}
 
 
-def git_commit():
-    try:
-        out = subprocess.run(["git", "rev-parse", "HEAD"], capture_output=True, text=True)  # noqa: S603, S607
-        return out.stdout.strip() or "unknown"
-    except OSError:
-        return "unknown"
-
-
 def main():
     data_dir = Path(os.environ.get("DATA_DIR", "data"))
     data_file = data_dir / "curated" / "airborne_15min.parquet"
@@ -153,12 +144,8 @@ def main():
         with mlflow.start_run(run_name=name) as run:
             mlflow.log_params({"model_type": name, **settings[name]})
             mlflow.log_params({"horizon_minutes": 30, "train_fraction": TRAIN_FRACTION})
-            mlflow.set_tags(
-                {
-                    "git_commit": os.environ.get("GIT_COMMIT") or git_commit(),
-                    "data_sha256": manifest["output"]["content_sha256"],
-                }
-            )
+            # MLflow logs the git commit itself (mlflow.source.git.commit).
+            mlflow.set_tag("data_sha256", manifest["output"]["content_sha256"])
             mlflow.log_input(train_dataset, context="training")
             mlflow.log_input(valid_dataset, context="validation")
 

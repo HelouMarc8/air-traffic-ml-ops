@@ -77,8 +77,8 @@ You should get the same results:
 
 The metadata is in `mlflow.db` and the model files are in `mlartifacts/`. Keep both: you
 need the two of them to load a saved model. Restart the server from the same folder with the same
-command to find your runs again. Settings come from `DATA_DIR`,
-`MLFLOW_TRACKING_URI` and `GIT_COMMIT`.
+command to find your runs again. Settings come from `DATA_DIR`
+and `MLFLOW_TRACKING_URI`. MLflow records the git commit of each run by itself.
 
 There is no separate test set yet: with 231 usable rows, the validation rows are also the ones used
 to choose the model, so the scores are a little optimistic. Keep a test set once there is a full
