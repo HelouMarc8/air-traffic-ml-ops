@@ -157,42 +157,47 @@ model therefore needs a restart, not a rebuild.
       `GET /forecast` returns the forecast from the latest bucket with an hour of history. The
       model loads once at startup, in the background, retrying until MLflow answers. Listens on
       `HOST`/`PORT`; set `HOST=0.0.0.0` in a container.
-- [ ] Add `mlflow` to the `ml` group, pinned to the same version as the MLflow server image.
-- [ ] Log to stdout and stop cleanly on SIGTERM (Docker and Kubernetes send it before a kill).
-- [ ] Inside a container, Spark runs in `local[*]` mode, with `SPARK_HOME` unset and
+- [x] Add `mlflow` to the `ml` group, pinned to the same version as the MLflow server image.
+- [x] Log to stdout and stop cleanly on SIGTERM (Docker and Kubernetes send it before a kill).
+- [x] Inside a container, Spark runs in `local[*]` mode, with `SPARK_HOME` unset and
       `PYSPARK_PYTHON` set to the image's Python (as in `tests/conftest.py`).
 
 ### 7.2 Images and the local stack
 
-- [ ] `.dockerignore` **before the first build**: `.git`, `.venv`, `data/`, `opensky_dataset/`,
+- [x] `.dockerignore` **before the first build**: `.git`, `.venv`, `data/`, `opensky_dataset/`,
       `notebooks/`, `mlflow.db`, `mlartifacts/`, `mlruns/`, `.env*` and `credentials.json`.
       The OpenSky credentials sit in the repository root, so without this a `COPY . .` would
       put the secret into the image.
-- [ ] One multi-stage `Dockerfile`, with base images pinned by digest:
+- [x] One multi-stage `Dockerfile`, with base images pinned by digest:
   - Build stage: copy `uv` from `ghcr.io/astral-sh/uv` (the same version as CI), then run
     `uv sync --locked --no-dev --group ml --group serve`. No dev tools in the image.
   - Runtime stage: Python 3.12 slim plus a headless Java 17 JRE, the `.venv` and the source
     only.
-  - One image with three commands: `forecast` (the default), `train` and `collect`. That is one
-    image to build, scan and version instead of three.
-- [ ] Run as a non-root user with a fixed UID. Put no secrets in the image or in build
+  - One image with several commands: the forecast service (the default), curation and training.
+    That is one image to build, scan and version. `collect` joins it once `collect_opensky.py` reads its
+    credentials from the environment (7.1).
+- [x] Run as a non-root user with a fixed UID. Put no secrets in the image or in build
       arguments. Add a `HEALTHCHECK` that calls `/health`.
-- [ ] Tag images with the commit SHA. Record the image size: Java plus PySpark make it large
-      (expect around 1 GB), so explain that in the summary rather than spend time shrinking it.
-- [ ] MLflow server: the official `ghcr.io/mlflow/mlflow` image, pinned by digest, at the same
+- [ ] Tag published images with the commit SHA (locally the tag is `air-traffic:local`, and the
+      commit is recorded on the MLflow runs). Image size: 2.3 GB on disk, 0.74 GB compressed.
+      Java, PySpark and MLflow make it large, so explain that in the summary rather than spend time shrinking it.
+- [x] MLflow server: the official `ghcr.io/mlflow/mlflow` image, pinned by digest, at the same
       version as the client in `uv.lock`.
-- [ ] Commit `compose.yaml` for the local stack. It replaces the uncommitted
+- [x] Write `compose.yaml` for the local stack. It replaces the uncommitted
       `compose.local.yml`.
-  - `mlflow`: SQLite and artifacts on named volumes, `--serve-artifacts` (so clients upload
+  - `mlflow`: SQLite and artifacts on one named volume, `--serve-artifacts` (so clients upload
     through the server, not to a path that only exists inside the container), host port 5001.
   - `forecast`: `MLFLOW_TRACKING_URI=http://mlflow:5000`, `HOST=0.0.0.0`, and `./data` mounted
     read-only, because it reads the curated series. It can start before a model exists: it
     stays not-ready and retries until training has registered one.
   - `train`: a one-off service, run with `docker compose run --rm train`. It reads `./data`
     from a bind mount.
-  - `collector` (optional): credentials from `.env`, which Git ignores; writes to `./data`.
-- [ ] Smoke test: `docker compose up`, train once, then `curl` `/health` and `/forecast`.
-      Record the output.
+  - `curate`: a one-off service that turns `./opensky_dataset` into `./data/curated`.
+  - `collector` (optional, not done): credentials from `.env`, which Git ignores; writes to `./data`.
+- [x] Smoke test: `docker compose up`, train once, then `curl` `/health` and `/forecast`.
+      On 27 December: same scores as the local run (random forest MAE 23.0) and the same
+      forecast (537.57). Both endpoints stayed at 200 with MLflow stopped, and the model was
+      still there after `docker compose down` and `up`.
 - [ ] Scan with Trivy (`trivy image --severity HIGH,CRITICAL`). Record the findings, and what
       was fixed or accepted and why.
 

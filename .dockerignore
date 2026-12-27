@@ -29,8 +29,8 @@ docs/
 .coverage
 .coverage.*
 htmlcov/
-__pycache__/
-*.py[cod]
+**/__pycache__/
+**/*.py[cod]
 .DS_Store
 .idea/
 .vscode/
