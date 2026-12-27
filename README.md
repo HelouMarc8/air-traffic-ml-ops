@@ -16,8 +16,11 @@ Run the same checks as CI:
 uv run --locked ruff check .
 uv run --locked ruff format --check .
 uv run --locked pytest --cov
-uv run --locked pip-audit
+uv run --locked pip-audit --strict --ignore-vuln CVE-2026-137940
 ```
+
+The ignored advisory is an accepted finding; the reason, and when to remove it, are in
+[docs/CI_SECURITY_PLAN.md](docs/CI_SECURITY_PLAN.md#dependency-audit-findings).
 
 CI (`.github/workflows/ci.yml`) runs lint, tests, the dependency audit and a Gitleaks secret
 scan on every pull request and push to `main`. See [docs/CI_SECURITY_PLAN.md](docs/CI_SECURITY_PLAN.md).

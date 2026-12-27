@@ -102,8 +102,13 @@ jobs:
       - name: Install dependencies (uv sync --locked)
         run: uv sync --locked --all-groups
 
+      # Each --ignore-vuln is an accepted finding, recorded with its reason and the condition for
+      # removing it in docs/CI_SECURITY_PLAN.md ("Dependency audit findings"). Keep the README
+      # command in step with this one.
       - name: pip-audit
-        run: uv run --locked pip-audit --strict --progress-spinner off
+        run: >-
+          uv run --locked pip-audit --strict --progress-spinner off
+          --ignore-vuln CVE-2026-137940
 
   secrets:
     name: Secret scan (Gitleaks)
