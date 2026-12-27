@@ -214,9 +214,10 @@ than Helm; it is enough for one application. Do this section once section 7.2 wo
     (`MLFLOW_TRACKING_URI=http://mlflow:5000`, `MODEL_NAME`, `MODEL_ALIAS`, `HOST=0.0.0.0`).
     The curated series mounted read-only from the node (same `extraMounts`). Readiness probe on
     `/health` (a pod gets traffic only once its model is loaded). The liveness probe must
-    **not** use `/health`: it returns 503 whenever MLflow is down, and Kubernetes would then
-    restart healthy pods. Use a `tcpSocket` probe on the port. Resource requests and limits
-    sized for the Spark JVM.
+    **not** use `/health`: it returns 503 until the first model load succeeds, so Kubernetes
+    would keep restarting a pod that is only waiting for MLflow or for a registered model. Once
+    loaded, the model stays in memory and `/health` stays 200 even if MLflow stops. Use a
+    `tcpSocket` probe on the port. Resource requests and limits sized for the Spark JVM.
   - Training: a `Job` that runs the image's `train` command on the mounted dataset and logs to
     the in-cluster MLflow.
   - Collector (optional): a `Deployment` with 1 replica. The OpenSky credentials come from a
