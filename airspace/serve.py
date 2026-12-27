@@ -1,0 +1,172 @@
+"""HTTP service that forecasts the number of airborne aircraft 30 minutes ahead.
+
+    GET /health    200 once the model is loaded, 503 before (use it as the readiness probe)
+    GET /forecast  forecast from the latest bucket that has a full hour of history
+
+The model comes from the MLflow registry (``MODEL_NAME`` at alias ``MODEL_ALIAS``) and is loaded
+once, in the background, retrying until MLflow answers. The curated series is read again on every
+request, so a fresh run of ``airspace.curate`` shows up without a restart.
+
+Usage: python -m airspace.serve   (MLflow server running and a model registered, see README)
+
+Settings (environment): MLFLOW_TRACKING_URI, MODEL_NAME, MODEL_ALIAS, DATA_DIR, HOST, PORT,
+FORECAST_STALE_MINUTES, MODEL_RETRY_SECONDS.
+"""
+
+import logging
+import os
+import threading
+import time
+from collections.abc import Callable
+from contextlib import asynccontextmanager
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from pathlib import Path
+
+import mlflow
+import mlflow.spark
+import uvicorn
+from fastapi import FastAPI, HTTPException
+from fastapi.responses import JSONResponse
+from pyspark.ml import PipelineModel
+from pyspark.sql import DataFrame, SparkSession
+from pyspark.sql import functions as F
+
+from airspace import train
+from airspace.spark import get_spark
+
+log = logging.getLogger("airspace.serve")
+
+SERIES_FILE = Path("curated") / "airborne_15min.parquet"
+HORIZON_MINUTES = train.HORIZON * 15
+# The newest bucket can be up to 15 minutes old, plus the time between two curation runs.
+DEFAULT_STALE_MINUTES = 45
+DEFAULT_RETRY_SECONDS = 10
+
+
+@dataclass(frozen=True)
+class LoadedModel:
+    model: PipelineModel
+    name: str
+    version: str
+    run_id: str
+
+    def info(self) -> dict:
+        return {"name": self.name, "version": self.version, "run_id": self.run_id}
+
+
+def load_registered_model() -> LoadedModel:
+    """Resolve the alias to a version, then load that exact version."""
+    # The service retries the whole load every MODEL_RETRY_SECONDS. MLflow's own retries (7, with
+    # growing waits) would hide the error from /health and delay readiness by about a minute.
+    os.environ.setdefault("MLFLOW_HTTP_REQUEST_MAX_RETRIES", "0")
+    mlflow.set_tracking_uri(os.environ.get("MLFLOW_TRACKING_URI", "http://127.0.0.1:5001"))
+    name = os.environ.get("MODEL_NAME", train.MODEL_NAME)
+    alias = os.environ.get("MODEL_ALIAS", train.ALIAS)
+    version = mlflow.MlflowClient().get_model_version_by_alias(name, alias)
+    model = mlflow.spark.load_model(f"models:/{name}/{version.version}")
+    return LoadedModel(model, name, str(version.version), version.run_id)
+
+
+def latest_features(series: DataFrame) -> DataFrame:
+    """The most recent bucket with a full hour of history. Its target is in the future."""
+    return train.add_features(series).dropna(subset=train.FEATURES).orderBy(F.desc("t")).limit(1)
+
+
+def utc_iso(epoch_seconds: float) -> str:
+    return datetime.fromtimestamp(epoch_seconds, UTC).isoformat().replace("+00:00", "Z")
+
+
+def create_app(
+    *,
+    load_model: Callable[[], LoadedModel] = load_registered_model,
+    spark: SparkSession | None = None,
+    data_dir: Path | None = None,
+    now: Callable[[], float] = time.time,
+    stale_minutes: float | None = None,
+    retry_seconds: float | None = None,
+) -> FastAPI:
+    """Build the app. Tests pass their own model loader, Spark session, data folder and clock."""
+    series_file = Path(data_dir or os.environ.get("DATA_DIR", "data")) / SERIES_FILE
+    if stale_minutes is None:
+        stale_minutes = float(os.environ.get("FORECAST_STALE_MINUTES", DEFAULT_STALE_MINUTES))
+    if retry_seconds is None:
+        retry_seconds = float(os.environ.get("MODEL_RETRY_SECONDS", DEFAULT_RETRY_SECONDS))
+
+    state: dict = {"model": None, "error": None, "spark": spark}
+    stop = threading.Event()
+
+    def load_until_ready():
+        while not stop.is_set():
+            try:
+                loaded = load_model()
+            except Exception as error:  # MLflow down, no model registered yet, ...
+                state["error"] = f"{type(error).__name__}: {error}"
+                log.warning("Model not loaded (%s); retrying in %ss", state["error"], retry_seconds)
+                stop.wait(retry_seconds)
+            else:
+                state["model"], state["error"] = loaded, None
+                log.info("Loaded model %s version %s", loaded.name, loaded.version)
+                return
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI):
+        owns_spark = state["spark"] is None
+        if owns_spark:
+            state["spark"] = get_spark("airspace-serve")
+        threading.Thread(target=load_until_ready, name="model-loader", daemon=True).start()
+        yield
+        stop.set()
+        if owns_spark:
+            state["spark"].stop()
+
+    app = FastAPI(title="Airspace forecast", lifespan=lifespan)
+
+    @app.get("/health")
+    def health():
+        loaded = state["model"]
+        if loaded is None:
+            return JSONResponse(
+                status_code=503, content={"status": "loading", "error": state["error"]}
+            )
+        return {"status": "ok", "model": loaded.info()}
+
+    @app.get("/forecast")
+    def forecast():
+        loaded = state["model"]
+        if loaded is None:
+            raise HTTPException(503, "The model is not loaded yet; see /health.")
+        if not series_file.is_file():
+            raise HTTPException(503, "No curated series yet; run airspace.curate.")
+
+        latest = latest_features(state["spark"].read.parquet(str(series_file)))
+        row = loaded.model.transform(latest).select("t", "current", "prediction").first()
+        if row is None:
+            raise HTTPException(503, "No bucket has a full hour of history yet.")
+
+        age_minutes = (now() - row["t"]) / 60
+        return {
+            "based_on_bucket": utc_iso(row["t"]),
+            "forecast_for": utc_iso(row["t"] + HORIZON_MINUTES * 60),
+            "horizon_minutes": HORIZON_MINUTES,
+            "current_airborne": row["current"],
+            "forecast_airborne": row["prediction"],
+            "data_age_minutes": round(age_minutes, 1),
+            "stale": age_minutes > stale_minutes,
+            "model": loaded.info(),
+        }
+
+    return app
+
+
+def main():
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
+    uvicorn.run(
+        create_app(),
+        host=os.environ.get("HOST", "127.0.0.1"),
+        port=int(os.environ.get("PORT", "8000")),
+    )
+
+
+if __name__ == "__main__":
+    main()

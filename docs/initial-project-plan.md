@@ -147,14 +147,16 @@ model therefore needs a restart, not a rebuild.
 ### 7.1 Container-ready code (applies from section 2 onwards)
 
 - [ ] Every path, URI and secret comes from an environment variable with a local default:
-      `DATA_DIR`, `MLFLOW_TRACKING_URI`, `MODEL_URI`, `SPARK_DRIVER_MEMORY`. No `localhost`
-      and no absolute paths in code.
+      `DATA_DIR`, `MLFLOW_TRACKING_URI`, `MODEL_NAME`, `MODEL_ALIAS`, `SPARK_DRIVER_MEMORY`.
+      No `localhost` and no absolute paths in code.
 - [ ] `collect_opensky.py`: read the OpenSky credentials from `OPENSKY_CLIENT_ID` /
       `OPENSKY_CLIENT_SECRET`, falling back to `credentials.json`, so a container gets them
       from a Secret instead of a file in the image. Write snapshots under `DATA_DIR`.
-- [ ] The forecast service is a small HTTP app (FastAPI and uvicorn in a new `serve` dependency
-      group): `GET /health` returns 200 only once the model is loaded, `GET /forecast` returns
-      the latest 30-minute forecast. The model loads once at startup.
+- [x] The forecast service is a small HTTP app (`airspace/serve.py`, FastAPI and uvicorn in the
+      `serve` dependency group): `GET /health` returns 200 only once the model is loaded,
+      `GET /forecast` returns the forecast from the latest bucket with an hour of history. The
+      model loads once at startup, in the background, retrying until MLflow answers. Listens on
+      `HOST`/`PORT`; set `HOST=0.0.0.0` in a container.
 - [ ] Add `mlflow` to the `ml` group, pinned to the same version as the MLflow server image.
 - [ ] Log to stdout and stop cleanly on SIGTERM (Docker and Kubernetes send it before a kill).
 - [ ] Inside a container, Spark runs in `local[*]` mode, with `SPARK_HOME` unset and
@@ -183,7 +185,9 @@ model therefore needs a restart, not a rebuild.
       `compose.local.yml`.
   - `mlflow`: SQLite and artifacts on named volumes, `--serve-artifacts` (so clients upload
     through the server, not to a path that only exists inside the container), host port 5001.
-  - `forecast`: starts after `mlflow` is healthy, with `MODEL_URI` set.
+  - `forecast`: `MLFLOW_TRACKING_URI=http://mlflow:5000`, `HOST=0.0.0.0`, and `./data` mounted
+    read-only, because it reads the curated series. It can start before a model exists: it
+    stays not-ready and retries until training has registered one.
   - `train`: a one-off service, run with `docker compose run --rm train`. It reads `./data`
     from a bind mount.
   - `collector` (optional): credentials from `.env`, which Git ignores; writes to `./data`.
@@ -207,9 +211,12 @@ than Helm; it is enough for one application. Do this section once section 7.2 wo
     5000, and a `PersistentVolumeClaim` for `mlflow.db` and the artifacts. SQLite and a
     ReadWriteOnce volume cannot be shared by two pods, so no rolling updates for this one.
   - Forecast: a `Deployment` with 2 replicas, a `Service` and a `ConfigMap`
-    (`MLFLOW_TRACKING_URI=http://mlflow:5000`, `MODEL_URI`). Readiness probe on `/health` (a
-    pod gets traffic only once its model is loaded), a liveness probe, and resource requests
-    and limits sized for the Spark JVM.
+    (`MLFLOW_TRACKING_URI=http://mlflow:5000`, `MODEL_NAME`, `MODEL_ALIAS`, `HOST=0.0.0.0`).
+    The curated series mounted read-only from the node (same `extraMounts`). Readiness probe on
+    `/health` (a pod gets traffic only once its model is loaded). The liveness probe must
+    **not** use `/health`: it returns 503 whenever MLflow is down, and Kubernetes would then
+    restart healthy pods. Use a `tcpSocket` probe on the port. Resource requests and limits
+    sized for the Spark JVM.
   - Training: a `Job` that runs the image's `train` command on the mounted dataset and logs to
     the in-cluster MLflow.
   - Collector (optional): a `Deployment` with 1 replica. The OpenSky credentials come from a
