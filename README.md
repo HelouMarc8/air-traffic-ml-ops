@@ -87,6 +87,42 @@ There is no separate test set yet: with 231 usable rows, the validation rows are
 to choose the model, so the scores are a little optimistic. Keep a test set once there is a full
 week of data.
 
+## Serve forecasts
+
+With the MLflow server running and a model registered (above):
+
+```bash
+uv run --locked python -m airspace.serve          # http://127.0.0.1:8000
+curl http://127.0.0.1:8000/health
+curl http://127.0.0.1:8000/forecast
+```
+
+- `GET /health` returns 200 and the model's name, version and run once the model is loaded, and
+  503 before that, with the last loading error. Use it as the readiness probe.
+- `GET /forecast` forecasts from the latest bucket of `data/curated/airborne_15min.parquet` that
+  has a full hour of history:
+
+  ```json
+  {"based_on_bucket": "2026-12-18T19:45:00Z", "forecast_for": "2026-12-18T20:15:00Z",
+   "horizon_minutes": 30, "current_airborne": 556.3, "forecast_airborne": 537.6,
+   "data_age_minutes": 12899.1, "stale": true,
+   "model": {"name": "airborne-forecaster", "version": "1", "run_id": "b010faa2..."}}
+  ```
+
+  `stale` is true when that bucket is more than 45 minutes old, as above, because collection
+  stopped on 20 December. It returns 503 until there is a model and a bucket with an hour of
+  history.
+
+The model is loaded once at startup from `models:/airborne-forecaster@candidate`, in the
+background. If MLflow is not reachable yet, the service keeps retrying and becomes ready a few
+seconds after MLflow is. The curated file is read on every request, so re-running
+`airspace.curate` updates the forecast without a restart. To use a new model, move the alias and
+restart the service.
+
+Settings: `MLFLOW_TRACKING_URI`, `MODEL_NAME`, `MODEL_ALIAS`, `DATA_DIR`, `HOST` (default
+`127.0.0.1`; use `0.0.0.0` in a container), `PORT` (8000), `FORECAST_STALE_MINUTES` (45) and
+`MODEL_RETRY_SECONDS` (10).
+
 ## Notebooks
 
 `notebooks/01_opensky_eda.ipynb` explores the collected snapshots: coverage and gaps, data
