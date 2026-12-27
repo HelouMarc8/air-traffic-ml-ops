@@ -28,12 +28,16 @@ SEED = 42
 TRAIN_FRACTION = 0.8
 
 
-def build_features(series):
-    """Add lag, difference and time-of-day features, and the target 30 minutes ahead."""
+def add_features(series):
+    """Add lag, difference and time-of-day features, and the target 30 minutes ahead.
+
+    Keeps every row, including those with a null feature or target. Training wants only rows
+    with both (build_features); forecasting wants the latest row, whose target is in the future.
+    """
     w = Window.orderBy("bucket_start")
     paris = F.from_utc_timestamp("bucket_start", "Europe/Paris")
     hour = F.hour(paris) + F.minute(paris) / 60
-    df = (
+    return (
         series.withColumn("t", F.col("bucket_start").cast("long"))
         .withColumn("current", F.col("airborne"))
         .withColumn("lag_1", F.lag("airborne", 1).over(w))
@@ -47,8 +51,12 @@ def build_features(series):
         .withColumn("target", F.lead("airborne", HORIZON).over(w))
         .withColumn("delta", F.col("target") - F.col("current"))
     )
+
+
+def build_features(series):
+    """Training rows: every feature and the target present."""
     # Gaps are null: never fill them, just drop the rows that touch one.
-    return df.dropna(subset=FEATURES + ["target"]).orderBy("t")
+    return add_features(series).dropna(subset=FEATURES + ["target"]).orderBy("t")
 
 
 def time_split(df, train_fraction=TRAIN_FRACTION):
