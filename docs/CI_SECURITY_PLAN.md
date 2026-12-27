@@ -102,6 +102,37 @@ Needs the repo admin.
 - [ ] Add the Dependabot review procedure to that report: who merges, and what CI has to show
       first.
 
+## Dependency audit findings
+
+Every advisory pip-audit reports is either fixed by upgrading, or accepted with an
+`--ignore-vuln` flag in the `audit` job of `.github/workflows/ci.yml` (and the matching command
+in the README). An accepted finding is listed here with the reason and the condition for removing
+it. Remove the flag as soon as that condition is met.
+
+| Found | Package | Advisory | Severity | Status |
+|---|---|---|---|---|
+| 2026-12-23 | pillow 13.0.0 | CVE-2026-137940 (GHSA-rr9w-vmjp-9cg9) | Moderate | Accepted, no fixed release |
+
+### CVE-2026-137940: Pillow ImageMath division crash
+
+- **What it is:** Pillow's `ImageMath` integer divide and modulo check for a zero divisor but
+  not for `INT32_MIN` divided by `-1`. That overflows and kills the process with a hardware
+  exception. A crafted 32-bit TIFF can supply the `INT32_MIN` pixel. It is a crash (denial of
+  service), with no data read or written; the attacker needs the application to open their
+  file and run that operation.
+- **Affected versions:** every release up to 13.0.0, the latest. The fix is merged upstream
+  (python-pillow/Pillow#10641) but not yet released, so there is nothing to upgrade to.
+- **How it reaches us:** only through matplotlib, which `mlflow` (group `ml`) and the
+  `notebooks` group use. None of our code imports Pillow. matplotlib uses Pillow to read and
+  save images, not `ImageMath`, and nothing in the project opens TIFF files from outside.
+- **Why it is accepted:** the vulnerable function is never called, and the alternative
+  (dropping MLflow or matplotlib) is not an option.
+- **First seen:** CI run on `main` after merging PR #7 (2026-12-23); it also failed Dependabot's
+  PR #8.
+- **Remove when:** a Pillow release after 13.0.0 is out. Then run
+  `uv lock --upgrade-package pillow`, check `uv run --locked pip-audit --strict` passes
+  without the flag, and delete the `--ignore-vuln CVE-2026-137940` flag from CI and the README.
+
 ## Open decisions
 
 1. **One root project or one per directory?** Proposed: one root project with dependency
