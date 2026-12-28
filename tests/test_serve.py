@@ -143,3 +143,75 @@ def test_forecast_unavailable_without_a_curated_series(spark, model, data_dir):
 
     assert response.status_code == 503
     assert "airspace.curate" in response.json()["detail"]
+
+
+def metric(client, name):
+    """Value of the sample whose name and labels start with ``name``, or None."""
+    lines = client.get("/metrics").text.splitlines()
+    return next((float(x.rsplit(" ", 1)[1]) for x in lines if x.startswith(name)), None)
+
+
+def wait_for_metric(client, name, condition=lambda v: v is not None, timeout=30):
+    deadline = time.monotonic() + timeout
+    while not condition(value := metric(client, name)) and time.monotonic() < deadline:
+        time.sleep(0.05)
+    return value
+
+
+def test_metrics_score_the_last_day_against_what_happened(spark, model, data_dir):
+    values = counts(130)  # more than a day, so the first buckets must be left out
+    write_series(spark, data_dir, values)
+    last_known = 127  # the newest bucket whose count 30 minutes later is known
+    scored = range(last_known - 95, last_known + 1)  # 96 buckets of 15 minutes
+    predictions = {
+        (row["t"] - T0) // STEP: row["prediction"]
+        for row in model.transform(train.build_features(make_series(spark, values))).collect()
+    }
+    errors = [predictions[i] - values[i + 2] for i in scored]
+    no_change = [abs(values[i] - values[i + 2]) for i in scored]
+
+    with make_client(spark, model, data_dir) as client:
+        label = '{version="7"}'
+        count = wait_for_metric(client, "airspace_scored_forecasts_24h" + label)
+        mae = metric(client, "airspace_model_mae_24h" + label)
+        bias = metric(client, "airspace_model_bias_24h" + label)
+        persistence = metric(client, "airspace_persistence_mae_24h" + label)
+        data_time = metric(client, "airspace_data_timestamp_seconds" + label)
+        loaded = metric(client, "airspace_model_loaded")
+
+    assert count == 96
+    assert mae == pytest.approx(sum(abs(e) for e in errors) / 96)
+    assert bias == pytest.approx(sum(errors) / 96)
+    assert persistence == pytest.approx(sum(no_change) / 96)
+    assert data_time == T0 + 129 * STEP
+    assert loaded == 1
+
+
+def test_metrics_follow_a_new_curated_file(spark, model, data_dir):
+    write_series(spark, data_dir, counts(20))
+    name = 'airspace_data_timestamp_seconds{version="7"}'
+    with make_client(spark, model, data_dir, metrics_seconds=0.1) as client:
+        before = wait_for_metric(client, name)
+        write_series(spark, data_dir, counts(25))
+        after = wait_for_metric(client, name, lambda v: v != before)
+
+    assert before == T0 + 19 * STEP
+    assert after == T0 + 24 * STEP
+
+
+def test_metrics_without_a_model_give_no_scores_and_count_requests(spark, model, data_dir):
+    def registry_down():
+        raise ConnectionError("MLflow is not reachable")
+
+    with make_client(spark, model, data_dir, load_model=registry_down, retry_seconds=60) as client:
+        client.get("/forecast")
+        client.get("/some/unknown/path")
+        loaded = metric(client, "airspace_model_loaded")
+        mae = metric(client, "airspace_model_mae_24h{")
+        unavailable = metric(client, 'airspace_http_requests_total{path="/forecast",status="503"}')
+        other = metric(client, 'airspace_http_requests_total{path="other",status="404"}')
+
+    assert loaded == 0
+    assert mae is None  # not 0, which would look like a perfect model
+    assert unavailable == 1
+    assert other == 1

@@ -2,6 +2,7 @@
 
     GET /health    200 once the model is loaded, 503 before (use it as the readiness probe)
     GET /forecast  forecast from the latest bucket that has a full hour of history
+    GET /metrics   model quality, data freshness and request counts, for Prometheus
 
 The model comes from the MLflow registry (``MODEL_NAME`` at alias ``MODEL_ALIAS``) and is loaded
 once, in the background, retrying until MLflow answers. The curated series is read again on every
@@ -10,7 +11,7 @@ request, so a fresh run of ``airspace.curate`` shows up without a restart.
 Usage: python -m airspace.serve   (MLflow server running and a model registered, see README)
 
 Settings (environment): MLFLOW_TRACKING_URI, MODEL_NAME, MODEL_ALIAS, DATA_DIR, HOST, PORT,
-FORECAST_STALE_MINUTES, MODEL_RETRY_SECONDS.
+FORECAST_STALE_MINUTES, MODEL_RETRY_SECONDS, METRICS_REFRESH_SECONDS.
 """
 
 import logging
@@ -26,13 +27,15 @@ from pathlib import Path
 import mlflow
 import mlflow.spark
 import uvicorn
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.responses import JSONResponse
+from prometheus_client import CONTENT_TYPE_LATEST
 from pyspark.ml import PipelineModel
 from pyspark.sql import DataFrame, SparkSession
 from pyspark.sql import functions as F
 
 from airspace import train
+from airspace.metrics import Metrics, score_last_day
 from airspace.spark import get_spark
 
 log = logging.getLogger("airspace.serve")
@@ -42,6 +45,8 @@ HORIZON_MINUTES = train.HORIZON * 15
 # The newest bucket can be up to 15 minutes old, plus the time between two curation runs.
 DEFAULT_STALE_MINUTES = 45
 DEFAULT_RETRY_SECONDS = 10
+DEFAULT_METRICS_SECONDS = 60
+PATHS = {"/health", "/forecast", "/metrics"}
 
 
 @dataclass(frozen=True)
@@ -73,6 +78,12 @@ def latest_features(series: DataFrame) -> DataFrame:
     return train.add_features(series).dropna(subset=train.FEATURES).orderBy(F.desc("t")).limit(1)
 
 
+def predict_latest(model: PipelineModel, series: DataFrame) -> dict | None:
+    """Time, current count and forecast for the latest usable bucket, or None without one."""
+    row = model.transform(latest_features(series)).select("t", "current", "prediction").first()
+    return None if row is None else row.asDict()
+
+
 def utc_iso(epoch_seconds: float) -> str:
     return datetime.fromtimestamp(epoch_seconds, UTC).isoformat().replace("+00:00", "Z")
 
@@ -85,6 +96,7 @@ def create_app(
     now: Callable[[], float] = time.time,
     stale_minutes: float | None = None,
     retry_seconds: float | None = None,
+    metrics_seconds: float | None = None,
 ) -> FastAPI:
     """Build the app. Tests pass their own model loader, Spark session, data folder and clock."""
     series_file = Path(data_dir or os.environ.get("DATA_DIR", "data")) / SERIES_FILE
@@ -92,7 +104,10 @@ def create_app(
         stale_minutes = float(os.environ.get("FORECAST_STALE_MINUTES", DEFAULT_STALE_MINUTES))
     if retry_seconds is None:
         retry_seconds = float(os.environ.get("MODEL_RETRY_SECONDS", DEFAULT_RETRY_SECONDS))
+    if metrics_seconds is None:
+        metrics_seconds = float(os.environ.get("METRICS_REFRESH_SECONDS", DEFAULT_METRICS_SECONDS))
 
+    metrics = Metrics()
     state: dict = {"model": None, "error": None, "spark": spark}
     stop = threading.Event()
 
@@ -106,21 +121,63 @@ def create_app(
                 stop.wait(retry_seconds)
             else:
                 state["model"], state["error"] = loaded, None
+                metrics.model_loaded.set(1)
+                metrics.model_info.labels(loaded.name, loaded.version, loaded.run_id).set(1)
                 log.info("Loaded model %s version %s", loaded.name, loaded.version)
                 return
+
+    def refresh_metrics():
+        """Score the model again whenever the curated file has changed."""
+        loaded, scored_file = state["model"], None
+        while not stop.is_set():
+            try:
+                current_file = series_file.stat().st_mtime_ns if series_file.is_file() else None
+                if current_file != scored_file:
+                    series = state["spark"].read.parquet(str(series_file))
+                    metrics.set(loaded.version, predict_latest(loaded.model, series) or {})
+                    metrics.set(loaded.version, score_last_day(loaded.model, series) or {})
+                    scored_file = current_file
+            except Exception:  # The forecasts must go on; the next round tries again.
+                if not stop.is_set():
+                    metrics.refresh_errors.inc()
+                    log.exception("Could not update the model metrics")
+            stop.wait(metrics_seconds)
+
+    def background():
+        load_until_ready()
+        if state["model"] is not None:
+            refresh_metrics()
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         owns_spark = state["spark"] is None
         if owns_spark:
             state["spark"] = get_spark("airspace-serve")
-        threading.Thread(target=load_until_ready, name="model-loader", daemon=True).start()
+        threading.Thread(target=background, name="model-loader", daemon=True).start()
         yield
         stop.set()
         if owns_spark:
             state["spark"].stop()
 
     app = FastAPI(title="Airspace forecast", lifespan=lifespan)
+
+    @app.middleware("http")
+    async def count_requests(request: Request, call_next):
+        # One series per known path: any other path would let callers create unlimited series.
+        path = request.url.path if request.url.path in PATHS else "other"
+        start = time.perf_counter()
+        status = 500
+        try:
+            response = await call_next(request)
+            status = response.status_code
+            return response
+        finally:
+            metrics.requests.labels(path, status).inc()
+            metrics.latency.labels(path).observe(time.perf_counter() - start)
+
+    @app.get("/metrics", include_in_schema=False)
+    def prometheus_metrics():
+        return Response(metrics.render(), media_type=CONTENT_TYPE_LATEST)
 
     @app.get("/health")
     def health():
@@ -139,8 +196,7 @@ def create_app(
         if not series_file.is_file():
             raise HTTPException(503, "No curated series yet; run airspace.curate.")
 
-        latest = latest_features(state["spark"].read.parquet(str(series_file)))
-        row = loaded.model.transform(latest).select("t", "current", "prediction").first()
+        row = predict_latest(loaded.model, state["spark"].read.parquet(str(series_file)))
         if row is None:
             raise HTTPException(503, "No bucket has a full hour of history yet.")
 
