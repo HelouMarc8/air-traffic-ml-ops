@@ -1,0 +1,84 @@
+# Local stack: MLflow, the forecast service, and two one-off jobs. See docs/REPRODUCE.md.
+#   docker compose run --rm curate     raw snapshots in opensky_dataset/ -> data/curated/
+#   docker compose up -d --build       MLflow on :5001, forecast service on :8000
+#   docker compose run --rm train      train and register a model (needed once per new volume)
+name: air-traffic
+
+services:
+  mlflow:
+    # Same version as the mlflow client in uv.lock.
+    image: ghcr.io/mlflow/mlflow:v3.19.0@sha256:a4d5f76fe30e96644497b5d9ec8956364b73f4a5e6164806df1536926437a056
+    # --serve-artifacts: clients upload and download models through the server.
+    # --allowed-hosts: MLflow rejects unknown Host headers, and the other containers call it "mlflow".
+    command: >-
+      mlflow server --host 0.0.0.0 --port 5000 --workers 1
+      --backend-store-uri sqlite:////mlflow/mlflow.db
+      --serve-artifacts --artifacts-destination /mlflow/artifacts
+      --allowed-hosts mlflow:5000,localhost:*,127.0.0.1:*
+    ports:
+      - "127.0.0.1:${MLFLOW_PORT:-5001}:5000"
+    volumes:
+      # The database and the model files belong together, so they share one volume.
+      - mlflow:/mlflow
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as r; r.urlopen('http://127.0.0.1:5000/health', timeout=4)"]
+      interval: 5s
+      timeout: 5s
+      start_period: 60s
+      retries: 5
+
+  forecast:
+    image: air-traffic:local
+    build: &build
+      context: .
+      args:
+        GIT_COMMIT: ${GIT_COMMIT:-unknown}
+    init: true
+    environment:
+      MLFLOW_TRACKING_URI: http://mlflow:5000
+      SPARK_DRIVER_MEMORY: 1g
+    ports:
+      - "127.0.0.1:${FORECAST_PORT:-8000}:8000"
+    volumes:
+      - ./data:/data:ro
+    # Only start order: the service retries by itself until MLflow has a model.
+    depends_on:
+      - mlflow
+
+  curate:
+    image: air-traffic:local
+    build: *build
+    # Not started by "docker compose up".
+    profiles: [curate]
+    command: ["python", "-m", "airspace.curate"]
+    init: true
+    # Root only for this job: on Linux, Docker creates a missing ./data folder as root, and the
+    # image's own user could not write to it.
+    user: root
+    environment:
+      RAW_DIR: /raw
+    volumes:
+      - ./opensky_dataset:/raw:ro
+      - ./data:/data
+    healthcheck:
+      disable: true
+
+  train:
+    image: air-traffic:local
+    build: *build
+    # Not started by "docker compose up".
+    profiles: [train]
+    command: ["python", "-m", "airspace.train"]
+    init: true
+    environment:
+      MLFLOW_TRACKING_URI: http://mlflow:5000
+    volumes:
+      - ./data:/data:ro
+    healthcheck:
+      disable: true
+    depends_on:
+      mlflow:
+        condition: service_healthy
+
+volumes:
+  mlflow:

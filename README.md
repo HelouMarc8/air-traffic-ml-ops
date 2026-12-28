@@ -123,6 +123,34 @@ Settings: `MLFLOW_TRACKING_URI`, `MODEL_NAME`, `MODEL_ALIAS`, `DATA_DIR`, `HOST`
 `127.0.0.1`; use `0.0.0.0` in a container), `PORT` (8000), `FORECAST_STALE_MINUTES` (45) and
 `MODEL_RETRY_SECONDS` (10).
 
+## Run with Docker
+
+`compose.yaml` runs MLflow and the forecast service, with no need for Java or uv on your machine.
+**New to the project? Follow [docs/REPRODUCE.md](docs/REPRODUCE.md)**, which also covers getting the
+data and checking your results. Stop any local MLflow server and forecast service first, or choose
+other ports (below).
+
+```bash
+export GIT_COMMIT=$(git rev-parse HEAD)     # optional: recorded on every MLflow run
+docker compose build forecast               # one image for every step
+docker compose run --rm curate              # opensky_dataset/ -> data/curated/
+docker compose up -d                        # MLflow on :5001, forecast service on :8000
+docker compose run --rm train               # first time only: train and register a model
+curl http://127.0.0.1:8000/forecast
+```
+
+Until a model is registered, `/health` and `/forecast` return 503 and `docker compose ps` shows
+the service as starting, then unhealthy. It becomes ready a few seconds after training ends.
+
+- **MLflow data** is in the `air-traffic_mlflow` volume, separate from the local `mlflow.db` and
+  `mlartifacts/`. `docker compose down` keeps it; `docker compose down -v` deletes the models.
+- **After a code change,** run `docker compose up -d --build` before training again.
+- **After training a new model,** run `docker compose restart forecast` to load it.
+- **Other ports:** `MLFLOW_PORT=5002 FORECAST_PORT=8001 docker compose up -d`.
+
+The image (`Dockerfile`) is used for curation, training and the service. It runs as a non-root user
+(except for the one-off `curate` job, which writes to `data/`) and contains no data, model or credentials. It is about 2.3 GB, mostly PySpark, Java and MLflow.
+
 ## Notebooks
 
 `notebooks/01_opensky_eda.ipynb` explores the collected snapshots: coverage and gaps, data
