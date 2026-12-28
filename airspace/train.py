@@ -98,6 +98,19 @@ def period(df):
     return {"first_utc": row["first"], "last_utc": row["last"], "rows": row["rows"]}
 
 
+def select_best(maes, persistence_mae):
+    """Name of the model to register, or None if no model beats persistence.
+
+    maes maps each model name to its val_mae, simplest model first, so a tie
+    keeps the simpler one.
+    """
+    best_name, best_mae = None, persistence_mae
+    for name, mae in maes.items():
+        if mae < best_mae:
+            best_name, best_mae = name, mae
+    return best_name
+
+
 def main():
     data_dir = Path(os.environ.get("DATA_DIR", "data"))
     data_file = data_dir / "curated" / "airborne_15min.parquet"
@@ -147,7 +160,7 @@ def main():
         "gbt": GBTRegressor(**settings["gbt"], **args),
     }
 
-    best_name, best_mae, best_uri = None, baseline["val_mae"], None
+    maes, model_uris = {}, {}
     for name, model in models.items():
         with mlflow.start_run(run_name=name) as run:
             mlflow.log_params({"model_type": name, **settings[name]})
@@ -170,15 +183,13 @@ def main():
             )
             info = mlflow.spark.log_model(fitted, artifact_path="model", signature=signature)
             print(f"{name:<16} MAE {scores['val_mae']:.1f}  run {run.info.run_id}")
+            maes[name], model_uris[name] = scores["val_mae"], info.model_uri
 
-            # Models are listed simplest first, so a tie keeps the simpler one.
-            if scores["val_mae"] < best_mae:
-                best_name, best_mae, best_uri = name, scores["val_mae"], info.model_uri
-
-    if best_uri is None:
+    best_name = select_best(maes, baseline["val_mae"])
+    if best_name is None:
         print("No model beats persistence, nothing registered.")
     else:
-        version = mlflow.register_model(best_uri, MODEL_NAME)
+        version = mlflow.register_model(model_uris[best_name], MODEL_NAME)
         mlflow.MlflowClient().set_registered_model_alias(MODEL_NAME, ALIAS, version.version)
         print(f"Best model: {best_name}, registered as {MODEL_NAME} v{version.version} @{ALIAS}")
 

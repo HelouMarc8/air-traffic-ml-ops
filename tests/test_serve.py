@@ -38,6 +38,7 @@ def model(spark):
 
 @pytest.fixture
 def data_dir(tmp_path, needs_spark_writes):
+    """For tests that write a series; the others use tmp_path, so they also run on Windows."""
     return tmp_path
 
 
@@ -61,8 +62,8 @@ def wait_for(client, condition, timeout=30):
         time.sleep(0.05)
 
 
-def test_health_reports_the_loaded_model(spark, model, data_dir):
-    with make_client(spark, model, data_dir) as client:
+def test_health_reports_the_loaded_model(spark, model, tmp_path):
+    with make_client(spark, model, tmp_path) as client:
         response = wait_for(client, lambda r: r.status_code == 200)
 
     assert response.status_code == 200
@@ -72,12 +73,11 @@ def test_health_reports_the_loaded_model(spark, model, data_dir):
     }
 
 
-def test_not_ready_while_the_model_cannot_be_loaded(spark, model, data_dir):
+def test_not_ready_while_the_model_cannot_be_loaded(spark, model, tmp_path):
     def registry_down():
         raise ConnectionError("MLflow is not reachable")
 
-    write_series(spark, data_dir, counts(10))
-    with make_client(spark, model, data_dir, load_model=registry_down, retry_seconds=60) as client:
+    with make_client(spark, model, tmp_path, load_model=registry_down, retry_seconds=60) as client:
         health = wait_for(client, lambda r: r.json()["error"] is not None)
         forecast = client.get("/forecast")
 
@@ -87,6 +87,7 @@ def test_not_ready_while_the_model_cannot_be_loaded(spark, model, data_dir):
         "error": "ConnectionError: MLflow is not reachable",
     }
     assert forecast.status_code == 503
+    assert "model is not loaded" in forecast.json()["detail"]
 
 
 def test_forecast_uses_the_latest_bucket_even_without_a_target(spark, model, data_dir):
@@ -136,8 +137,8 @@ def test_forecast_unavailable_without_an_hour_of_history(spark, model, data_dir)
     assert "full hour of history" in response.json()["detail"]
 
 
-def test_forecast_unavailable_without_a_curated_series(spark, model, data_dir):
-    with make_client(spark, model, data_dir) as client:
+def test_forecast_unavailable_without_a_curated_series(spark, model, tmp_path):
+    with make_client(spark, model, tmp_path) as client:
         wait_for(client, lambda r: r.status_code == 200)
         response = client.get("/forecast")
 
