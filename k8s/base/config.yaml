@@ -1,0 +1,10 @@
+# Settings shared by the forecast service and the training Job.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: airspace-config
+data:
+  MLFLOW_TRACKING_URI: http://mlflow:5000
+  MODEL_NAME: airborne-forecaster
+  MODEL_ALIAS: candidate
+  SPARK_DRIVER_MEMORY: 1g

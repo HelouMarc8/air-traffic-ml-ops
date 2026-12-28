@@ -1,0 +1,9 @@
+# Everything that keeps running: MLflow and the forecast service. Training is in k8s/train.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: airspace
+resources:
+  - namespace.yaml
+  - config.yaml
+  - mlflow.yaml
+  - forecast.yaml

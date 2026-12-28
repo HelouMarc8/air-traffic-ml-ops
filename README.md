@@ -99,6 +99,7 @@ curl http://127.0.0.1:8000/forecast
 
 - `GET /health` returns 200 and the model's name, version and run once the model is loaded, and
   503 before that, with the last loading error. Use it as the readiness probe.
+- `GET /metrics` gives model scores, data age and request counts to Prometheus (see Monitoring).
 - `GET /forecast` forecasts from the latest bucket of `data/curated/airborne_15min.parquet` that
   has a full hour of history:
 
@@ -120,8 +121,8 @@ seconds after MLflow is. The curated file is read on every request, so re-runnin
 restart the service.
 
 Settings: `MLFLOW_TRACKING_URI`, `MODEL_NAME`, `MODEL_ALIAS`, `DATA_DIR`, `HOST` (default
-`127.0.0.1`; use `0.0.0.0` in a container), `PORT` (8000), `FORECAST_STALE_MINUTES` (45) and
-`MODEL_RETRY_SECONDS` (10).
+`127.0.0.1`; use `0.0.0.0` in a container), `PORT` (8000), `FORECAST_STALE_MINUTES` (45),
+`MODEL_RETRY_SECONDS` (10) and `METRICS_REFRESH_SECONDS` (60).
 
 ## Run with Docker
 
@@ -150,6 +151,57 @@ the service as starting, then unhealthy. It becomes ready a few seconds after tr
 
 The image (`Dockerfile`) is used for curation, training and the service. It runs as a non-root user
 (except for the one-off `curate` job, which writes to `data/`) and contains no data, model or credentials. It is about 2.3 GB, mostly PySpark, Java and MLflow.
+
+## Deploy to Kubernetes
+
+`k8s/smoke.sh` runs the same stack on a local [kind](https://kind.sigs.k8s.io) cluster, inside
+Docker. You need Docker with about 6 GB of free memory, `kind`, `kubectl` and `data/curated/` (steps
+1 to 3 of [docs/REPRODUCE.md](docs/REPRODUCE.md)). Stop the Compose stack first to free memory.
+
+```bash
+k8s/smoke.sh
+```
+
+It builds the image, creates the cluster, deploys MLflow, two forecast pods, Prometheus and Grafana,
+trains a model as a Kubernetes Job, calls `/health` and `/forecast`, and reads the model's error
+through Grafana. Allow about 5 minutes the first time. It uses ports 8080 and 3000; choose others
+with `FORECAST_PORT=8081 GRAFANA_PORT=3001 k8s/smoke.sh`.
+
+The cluster keeps running afterwards. It has its own kubeconfig file, so your other clusters are not
+affected:
+
+```bash
+export KUBECONFIG=$PWD/k8s/.kubeconfig
+kubectl -n airspace get pods
+kubectl -n airspace port-forward service/forecast 8080:8000   # http://127.0.0.1:8080/forecast
+kubectl -n airspace port-forward service/mlflow 5002:5000     # http://127.0.0.1:5002
+kubectl -n airspace port-forward service/grafana 3000:3000    # http://127.0.0.1:3000
+kubectl -n airspace rollout restart deployment/forecast       # load a newly registered model
+kind delete cluster --name airspace                           # also deletes its models
+```
+
+- **`k8s/base/`**: MLflow (one pod, with its data on a persistent volume) and the forecast service
+  (two pods, updated one at a time).
+- **`k8s/train/`**: the training Job. Running `k8s/smoke.sh` again trains again and loads the result.
+- **`k8s/monitoring/`**: Prometheus and Grafana (below).
+- Every pod runs as a non-root user, with a read-only file system and no extra privileges.
+
+### Monitoring
+
+Grafana opens on the **Airborne forecaster** dashboard, read-only and without a login. The numbers
+come from the forecast service's `GET /metrics`, which Prometheus collects every 15 seconds and keeps
+for 30 days.
+
+| On the dashboard | Meaning |
+|---|---|
+| Average error, Bias | Over the last 24 hours of data, in aircraft. The loaded model forecasts each 15-minute bucket again, and the result is compared with the count 30 minutes later. |
+| Gain on no change | How much smaller the error is than assuming that nothing changes. Below 0%, the model is worse than no model: retrain. |
+| Scored | Buckets behind those scores. A full day is 96; with few, do not trust them. |
+| Age of the data | Red after 45 minutes: collection or curation has stopped. |
+
+The scores change when `airspace.curate` writes a new series. With the frozen December data they stay
+flat, and because the model was selected on that same day they are a little optimistic. To change the
+dashboard, edit `k8s/monitoring/model-dashboard.json` and run `k8s/smoke.sh` again.
 
 ## Notebooks
 

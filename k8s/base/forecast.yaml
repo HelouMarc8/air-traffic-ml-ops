@@ -1,0 +1,76 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: forecast
+spec:
+  selector:
+    app: forecast
+  ports:
+    - port: 8000
+      targetPort: http
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: forecast
+spec:
+  replicas: 2
+  # Replace one pod at a time without a third one: each pod runs its own Spark JVM.
+  strategy:
+    rollingUpdate:
+      maxSurge: 0
+      maxUnavailable: 1
+  selector:
+    matchLabels:
+      app: forecast
+  template:
+    metadata:
+      labels:
+        app: forecast
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: forecast
+          image: air-traffic:local # k8s/smoke.sh replaces the tag with the git commit
+          imagePullPolicy: IfNotPresent
+          envFrom:
+            - configMapRef:
+                name: airspace-config
+          ports:
+            - name: http
+              containerPort: 8000
+          # The port opens once Spark has started.
+          startupProbe:
+            tcpSocket: {port: http}
+            periodSeconds: 5
+            failureThreshold: 36
+          # Traffic only once the model is loaded.
+          readinessProbe:
+            httpGet: {path: /health, port: http}
+            periodSeconds: 5
+            timeoutSeconds: 5
+          # Not /health: it is 503 until a model is registered, and Kubernetes would keep
+          # restarting a pod that is only waiting.
+          livenessProbe:
+            tcpSocket: {port: http}
+          resources:
+            requests: {cpu: 250m, memory: 1Gi}
+            limits: {cpu: "2", memory: 2Gi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - {name: data, mountPath: /data, readOnly: true}
+            - {name: tmp, mountPath: /tmp}
+      volumes:
+        - name: data
+          hostPath: {path: /data, type: Directory}
+        - name: tmp
+          emptyDir: {}

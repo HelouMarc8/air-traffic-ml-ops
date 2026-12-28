@@ -1,0 +1,15 @@
+# Prometheus collects the forecast service's /metrics; Grafana shows them.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: airspace
+resources:
+  - prometheus.yaml
+  - grafana.yaml
+# The generated names contain a hash of the content, so editing a file restarts its pod.
+configMapGenerator:
+  - name: prometheus-config
+    files: [prometheus.yml]
+  - name: grafana-provisioning
+    files: [datasource.yml, dashboards.yml]
+  - name: grafana-dashboard
+    files: [model-dashboard.json]

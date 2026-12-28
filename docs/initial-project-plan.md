@@ -132,8 +132,9 @@ OpenSky or MLflow server in tests.
 
 - [ ] Run the forecast service (with `docker compose`, or in kind once section 8 is done), fed
       by local collection or by `local/replay.py` at higher speed.
-- [ ] Record forecast vs actual as the real counts arrive. Report MAE of the model and of
-      persistence over the last 24 h.
+- [x] Report MAE of the model and of persistence over the last 24 h of data. The forecast
+      service scores its own model (`airspace/metrics.py`, `GET /metrics`); Prometheus and
+      Grafana (`k8s/monitoring/`) keep and show the results.
 - [ ] Alert when the model is worse than persistence over 24 h.
 - [ ] Alert when the last snapshot is more than 5 minutes old (collection stopped).
 - [ ] Document the retraining trigger: either alert fires, or each new full week of data.
@@ -208,9 +209,10 @@ Actions, so the deployment can be tested in CI. Use Kustomize (built into `kubec
 than Helm; it is enough for one application. Do this section once section 7.2 works with
 `docker compose`.
 
-- [ ] `k8s/kind-config.yaml`: one node, with an `extraMounts` entry mapping `./data` into the
+- [x] `k8s/kind-config.yaml`: one node, with an `extraMounts` entry mapping `./data` into the
       node so the training Job can read the frozen dataset.
-- [ ] `k8s/base/`, with one directory per component:
+- [x] `k8s/base/`, with one file per component, and `k8s/train/` for the Job, so that deploying
+      does not start a training run:
   - `Namespace` `airspace`.
   - MLflow: a `Deployment` with 1 replica and the `Recreate` strategy, a `Service` on port
     5000, and a `PersistentVolumeClaim` for `mlflow.db` and the artifacts. SQLite and a
@@ -225,17 +227,18 @@ than Helm; it is enough for one application. Do this section once section 7.2 wo
     `tcpSocket` probe on the port. Resource requests and limits sized for the Spark JVM.
   - Training: a `Job` that runs the image's `train` command on the mounted dataset and logs to
     the in-cluster MLflow.
-  - Collector (optional): a `Deployment` with 1 replica. The OpenSky credentials come from a
+  - Collector (optional, not done): a `Deployment` with 1 replica. The OpenSky credentials come from a
     `Secret` created on the command line (`kubectl create secret generic opensky
     --from-env-file=.env`) and never committed.
-- [ ] Pod security on every workload: `runAsNonRoot`, `allowPrivilegeEscalation: false`, all
+- [x] Pod security on every workload: `runAsNonRoot`, `allowPrivilegeEscalation: false`, all
       capabilities dropped, `readOnlyRootFilesystem` with an `emptyDir` on `/tmp` (Spark
       writes scratch files there).
-- [ ] Load images with `kind load docker-image`, so no registry is needed locally. Use the
+- [x] Load our image with `kind load docker-image`, so no registry is needed locally (the node
+      pulls the MLflow image itself). Use the
       commit-SHA tag with `imagePullPolicy: IfNotPresent`, never `latest`.
-- [ ] Model update without a rebuild: move the `candidate` alias in MLflow, then
+- [x] Model update without a rebuild: move the `candidate` alias in MLflow, then
       `kubectl -n airspace rollout restart deployment/forecast`. Show this in the demo.
-- [ ] `k8s/smoke.sh`: create the cluster, load the image, apply the manifests, run the training
+- [x] `k8s/smoke.sh`: create the cluster, load the image, apply the manifests, run the training
       Job, wait for the rollout, port-forward, then `curl` `/health` and `/forecast`.
 - [ ] Optional: a CI job that runs `k8s/smoke.sh` on kind (pinned `helm/kind-action`), on
       `main` only because it is slow.

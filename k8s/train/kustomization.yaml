@@ -1,0 +1,6 @@
+# One training run. A Job cannot be changed once created, so delete the old one to train again.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: airspace
+resources:
+  - job.yaml

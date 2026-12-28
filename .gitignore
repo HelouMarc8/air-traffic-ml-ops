@@ -46,3 +46,6 @@ gitleaks-report.*
 
 # OpenSky credentials
 credentials.json
+
+# Kubeconfig of the local kind cluster (k8s/smoke.sh)
+k8s/.kubeconfig*

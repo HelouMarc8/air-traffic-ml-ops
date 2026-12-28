@@ -24,6 +24,7 @@ derby.log
 notebooks/
 tests/
 docs/
+k8s/
 .pytest_cache/
 .ruff_cache/
 .coverage
