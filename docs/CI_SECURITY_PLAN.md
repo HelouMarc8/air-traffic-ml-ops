@@ -42,7 +42,7 @@ The jobs are independent and run in parallel, so a lint failure does not hide a 
 - [x] `uv` entry for `/`, ignoring minor and major pyspark updates so it stays on the version
       the `spark/` jobs use.
 - [x] `github-actions` entry, which keeps the SHA pins up to date.
-- [ ] `docker` entry for the base images (added in Phase B).
+- [x] `docker` entry for the base images (added in Phase B).
 - [x] All weekly, with minor and patch updates grouped to keep the number of PRs down.
 
 ### 4. Local safeguards
@@ -84,15 +84,17 @@ Needs the repo admin.
 
 ### 9. New CI job `containers`
 
-- [ ] Build both images with Buildx and the GitHub Actions cache. Images are only loaded into
+- [x] Build the project image with Buildx and the GitHub Actions cache. It is only loaded into
       the runner, not pushed.
-- [ ] Scan them with Trivy, installed like Gitleaks (pinned binary plus checksum) rather than
+- [x] Scan it with Trivy, installed like Gitleaks (pinned binary plus checksum) rather than
       through `trivy-action`. Both scanners are then handled one way, with no third-party
       action to trust.
-- [ ] Fail on `CRITICAL,HIGH` findings that have a fix available (`--ignore-unfixed`).
-- [ ] Save the scan table as an artifact for the summary report.
-- [ ] Accepted findings go in `.trivyignore`, each with a reason and a date.
-- [ ] Run `hadolint` on the Dockerfiles.
+- [x] Fail on `CRITICAL,HIGH` findings that have a fix available (`--ignore-unfixed`), except in
+      the jars bundled with PySpark 4.0.x, which cannot be upgraded separately.
+- [x] Save the scan table as an artifact for the summary report. It lists the PySpark jars too.
+- [x] Accepted findings carry a reason and a date. The PySpark jars are skipped as one folder in
+      `ci.yml`; any single finding accepted later goes in `.trivyignore`.
+- [x] Run `hadolint` on the Dockerfile.
 
 ## Phase C: evidence for the report
 

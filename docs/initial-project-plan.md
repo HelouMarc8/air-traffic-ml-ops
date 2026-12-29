@@ -122,11 +122,12 @@ OpenSky or MLflow server in tests.
       `spark/` jobs use.
 - [ ] Red/green PR demo: push the regression from section 4, save the failed and fixed run
       links.
-- [ ] Image job (once section 7.2 exists): on every PR, lint the Dockerfile with Hadolint, build
-      the image without pushing, and scan it with Trivy (pinned action, fail on CRITICAL).
+- [x] Image job: on every PR, lint the Dockerfile with Hadolint, build the image without
+      pushing, and scan it with Trivy (pinned binary, fail on fixable CRITICAL and HIGH, except
+      the jars bundled with PySpark).
 - [ ] Push the image to GHCR on `main` only, tagged with the commit SHA. Grant
       `packages: write` to that job alone; every other job keeps `contents: read`.
-- [ ] `.github/dependabot.yml`: add a `docker` entry so base-image digests get update PRs.
+- [x] `.github/dependabot.yml`: add a `docker` entry so base-image digests get update PRs.
 
 ## 6. Monitoring and retraining (local)
 

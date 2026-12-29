@@ -19,6 +19,12 @@ env:
   GITLEAKS_VERSION: "8.30.1"
   # sha256 of gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz, from the release checksums file.
   GITLEAKS_SHA256: "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb"
+  HADOLINT_VERSION: "2.18.0"
+  # sha256 of hadolint-linux-x86_64, from the release.
+  HADOLINT_SHA256: "5b4c1223c8490760ac79cc6993233a265c6f939ebd76c6abe86b4780b4753c68"
+  TRIVY_VERSION: "0.77.0"
+  # sha256 of trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz, from the release checksums file.
+  TRIVY_SHA256: "c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6"
 
 jobs:
   lint:
@@ -132,3 +138,73 @@ jobs:
 
       - name: Gitleaks scan
         run: gitleaks dir --redact --exit-code 1 .
+
+  containers:
+    name: Docker image (Hadolint, build, Trivy)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Hadolint and Trivy (pinned releases, checksums verified)
+        run: |
+          set -euo pipefail
+          mkdir "$RUNNER_TEMP/bin"
+          curl -sSfL -o "$RUNNER_TEMP/bin/hadolint" \
+            "https://github.com/hadolint/hadolint/releases/download/v${HADOLINT_VERSION}/hadolint-linux-x86_64"
+          echo "${HADOLINT_SHA256}  $RUNNER_TEMP/bin/hadolint" | sha256sum --check --strict
+          chmod +x "$RUNNER_TEMP/bin/hadolint"
+          archive="trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz"
+          curl -sSfL -o "$RUNNER_TEMP/$archive" \
+            "https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}/$archive"
+          echo "${TRIVY_SHA256}  $RUNNER_TEMP/$archive" | sha256sum --check --strict
+          tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP/bin" trivy
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+
+      - name: Hadolint
+        run: hadolint Dockerfile
+
+      - name: Set up Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      # Loaded into this runner only, never pushed to a registry.
+      - name: Build image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          load: true
+          push: false
+          tags: air-traffic:ci
+          build-args: |
+            GIT_COMMIT=${{ github.sha }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      # Full list, nothing skipped. Never fails on findings.
+      - name: Trivy report
+        run: |
+          set -euo pipefail
+          trivy image --scanners vuln --severity CRITICAL,HIGH --ignore-unfixed \
+            --timeout 15m --no-progress air-traffic:ci | tee trivy-report.txt
+
+      # Fails on CRITICAL and HIGH findings that already have a fix.
+      # Accepted 2026-12-28: the jars bundled with PySpark 4.0.x. They cannot be
+      # upgraded separately, so the fix is a newer PySpark. Review this exception
+      # at each PySpark upgrade; the report above still lists them.
+      - name: Trivy gate
+        run: |
+          trivy image --scanners vuln --severity CRITICAL,HIGH --ignore-unfixed \
+            --skip-dirs '**/pyspark/jars' \
+            --exit-code 1 --timeout 15m --no-progress air-traffic:ci
+
+      - name: Upload Trivy report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: trivy-report
+          path: trivy-report.txt
+          if-no-files-found: ignore
+          retention-days: 14
