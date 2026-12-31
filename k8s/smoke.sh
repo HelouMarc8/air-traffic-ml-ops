@@ -93,6 +93,10 @@ for path in health forecast; do
   curl -fsS "http://127.0.0.1:$PORT/$path"
   echo
 done
+echo "POST /predict"
+curl -fsS "http://127.0.0.1:$PORT/predict" -H 'Content-Type: application/json' \
+  -d '{"time": "2026-12-18T19:45:00Z", "airborne": [609, 581, 565, 542, 556]}'
+echo
 
 step "Read the model's error through Grafana"
 query="http://127.0.0.1:$GRAFANA_PORT/api/datasources/proxy/uid/prometheus/api/v1/query"

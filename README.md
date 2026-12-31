@@ -99,6 +99,14 @@ curl http://127.0.0.1:8000/forecast
 
 - `GET /health` returns 200 and the model's name, version and run once the model is loaded, and
   503 before that, with the last loading error. Use it as the readiness probe.
+- `POST /predict` forecasts from five counts you send, 15 minutes apart, oldest first. An invalid
+  request gets a 422 that says which field is wrong.
+
+  ```bash
+  curl -X POST http://127.0.0.1:8000/predict -H 'Content-Type: application/json' \
+    -d '{"time": "2026-12-18T19:45:00Z", "airborne": [609, 581, 565, 542, 556]}'
+  ```
+
 - `GET /metrics` gives model scores, data age and request counts to Prometheus (see Monitoring).
 - `GET /forecast` forecasts from the latest bucket of `data/curated/airborne_15min.parquet` that
   has a full hour of history:
@@ -113,6 +121,10 @@ curl http://127.0.0.1:8000/forecast
   `stale` is true when that bucket is more than 45 minutes old, as above, because collection
   stopped on 20 December. It returns 503 until there is a model and a bucket with an hour of
   history.
+
+Every request except `/health` and `/metrics` writes one JSON line to stdout: request ID (also in the
+`X-Request-ID` response header), path, status, duration, and the reason if it failed. The payload is
+never logged.
 
 The model is loaded once at startup from `models:/airborne-forecaster@candidate`, in the
 background. If MLflow is not reachable yet, the service keeps retrying and becomes ready a few
@@ -189,7 +201,7 @@ kind delete cluster --name airspace                           # also deletes its
 ### Monitoring
 
 Grafana opens on the **Airborne forecaster** dashboard, read-only and without a login. The numbers
-come from the forecast service's `GET /metrics`, which Prometheus collects every 15 seconds and keeps
+come from the forecast service's `GET /metrics`, which Prometheus collects every 5 seconds and keeps
 for 30 days.
 
 | On the dashboard | Meaning |
@@ -198,10 +210,32 @@ for 30 days.
 | Gain on no change | How much smaller the error is than assuming that nothing changes. Below 0%, the model is worse than no model: retrain. |
 | Scored | Buckets behind those scores. A full day is 96; with few, do not trust them. |
 | Age of the data | Red after 45 minutes: collection or curation has stopped. |
+| Prediction error rates (%) | Share of requests that were rejected (`422`) or failed (`5xx`). Empty when there is no traffic. |
+| Successful prediction latency (ms) | p50 and p95 of requests answered with 200. |
 
 The scores change when `airspace.curate` writes a new series. With the frozen December data they stay
 flat, and because the model was selected on that same day they are a little optimistic. To change the
 dashboard, edit `k8s/monitoring/model-dashboard.json` and run `k8s/smoke.sh` again.
+
+### Practise an incident
+
+`k8s/traffic.py` sends test traffic, so that you can see a problem on the dashboard and explain it from
+the logs. Keep the port-forwards of `service/forecast` (8080) and `service/grafana` (3000) open.
+
+```bash
+python3 k8s/traffic.py baseline    # valid requests
+python3 k8s/traffic.py mixed       # one in four is invalid: 422
+python3 k8s/traffic.py slow        # many clients at once: 200, but slow
+```
+
+Each phase lasts 75 seconds and ends with one request ID per status. Find it in the logs:
+
+```bash
+kubectl --context kind-airspace -n airspace logs -l app=forecast --tail=-1 --prefix | grep -F <request ID>
+```
+
+Run `baseline` again afterwards to show the recovery: without traffic the error rate is empty, not
+zero. [reports/observability.md](reports/observability.md) is a worked example.
 
 ## Notebooks
 

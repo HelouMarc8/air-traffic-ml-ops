@@ -1,5 +1,5 @@
 global:
-  scrape_interval: 15s
+  scrape_interval: 5s # the dashboard looks at 30 s windows, which need several points
 scrape_configs:
   - job_name: forecast
     # forecast-pods resolves to every pod, so each one is scraped, not one of them at random.

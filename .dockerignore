@@ -25,6 +25,7 @@ notebooks/
 tests/
 docs/
 k8s/
+reports/
 .pytest_cache/
 .ruff_cache/
 .coverage

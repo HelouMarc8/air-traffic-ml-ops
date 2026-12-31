@@ -6,7 +6,7 @@
   ],
   "schemaVersion": 41,
   "editable": false,
-  "refresh": "30s",
+  "refresh": "5s",
   "time": {
     "from": "now-1h",
     "to": "now"
@@ -576,17 +576,17 @@
     {
       "id": 10,
       "type": "timeseries",
-      "title": "Forecast requests",
-      "description": "Requests to /forecast per second, by HTTP status.",
+      "title": "Prediction requests",
+      "description": "GET /forecast and POST /predict per second, by HTTP status.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
       },
       "gridPos": {
         "x": 0,
-        "y": 14,
-        "w": 12,
-        "h": 9
+        "y": 23,
+        "w": 24,
+        "h": 7
       },
       "targets": [
         {
@@ -595,7 +595,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "sum by (status) (rate(airspace_http_requests_total{path=\"/forecast\"}[$__rate_interval]))",
+          "expr": "sum by (status) (rate(airspace_http_requests_total{path=~\"/predict|/forecast\"}[30s]))",
           "legendFormat": "{{status}}"
         }
       ],
@@ -636,8 +636,8 @@
     {
       "id": 11,
       "type": "timeseries",
-      "title": "Forecast response time",
-      "description": "Requests to /forecast.",
+      "title": "Successful prediction latency (ms)",
+      "description": "GET /forecast and POST /predict answered with 200, over 30 s, measured inside the service. Estimated from histogram buckets.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -655,8 +655,8 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "histogram_quantile(0.5, sum by (le) (rate(airspace_http_request_seconds_bucket{path=\"/forecast\"}[$__rate_interval])))",
-          "legendFormat": "median"
+          "expr": "1000 * histogram_quantile(0.50, sum by (le) (rate(airspace_http_request_seconds_bucket{path=~\"/predict|/forecast\",status=\"200\"}[30s])))",
+          "legendFormat": "p50"
         },
         {
           "refId": "B",
@@ -664,13 +664,13 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "histogram_quantile(0.95, sum by (le) (rate(airspace_http_request_seconds_bucket{path=\"/forecast\"}[$__rate_interval])))",
-          "legendFormat": "95th percentile"
+          "expr": "1000 * histogram_quantile(0.95, sum by (le) (rate(airspace_http_request_seconds_bucket{path=~\"/predict|/forecast\",status=\"200\"}[30s])))",
+          "legendFormat": "p95"
         }
       ],
       "fieldConfig": {
         "defaults": {
-          "unit": "s",
+          "unit": "suffix: ms",
           "color": {
             "mode": "palette-classic"
           },
@@ -687,6 +687,77 @@
             "lineWidth": 2,
             "fillOpacity": 0,
             "showPoints": "auto"
+          },
+          "min": 0,
+          "decimals": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      }
+    },
+    {
+      "id": 12,
+      "type": "timeseries",
+      "title": "Prediction error rates (%)",
+      "description": "Share of all GET /forecast and POST /predict requests in the same 30 s. 422: the request was invalid. 5xx: the service failed or has no model. Empty: no traffic, which is not the same as no errors.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 14,
+        "w": 12,
+        "h": 9
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "100 * (sum(rate(airspace_http_requests_total{path=~\"/predict|/forecast\",status=\"422\"}[30s])) or vector(0)) / sum(rate(airspace_http_requests_total{path=~\"/predict|/forecast\"}[30s]))",
+          "legendFormat": "422 rejected"
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "100 * (sum(rate(airspace_http_requests_total{path=~\"/predict|/forecast\",status=~\"5..\"}[30s])) or vector(0)) / sum(rate(airspace_http_requests_total{path=~\"/predict|/forecast\"}[30s]))",
+          "legendFormat": "5xx failed"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "color": {
+            "mode": "palette-classic"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "blue",
+                "value": null
+              }
+            ]
+          },
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 0,
+            "showPoints": "auto",
+            "axisSoftMax": 10
           },
           "min": 0
         },
