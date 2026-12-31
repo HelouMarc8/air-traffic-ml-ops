@@ -15,6 +15,9 @@ from pyspark.sql import functions as F
 from airspace import train
 
 SCORE_WINDOW_SECONDS = 24 * 60 * 60
+# Closer together than the defaults around 0.1 to 1 s, where a forecast normally falls: percentiles
+# are estimated within one bucket.
+LATENCY_BUCKETS = (0.05, 0.1, 0.15, 0.2, 0.25, 0.3, 0.4, 0.5, 0.6, 0.8, 1, 1.5, 2, 3, 5, 10)
 
 
 def score_last_day(model: PipelineModel, series: DataFrame) -> dict | None:
@@ -68,7 +71,11 @@ class Metrics:
             registry=self.registry,
         )
         self.latency = Histogram(
-            "airspace_http_request_seconds", "Response time", ("path",), registry=self.registry
+            "airspace_http_request_seconds",
+            "Response time by path and status",
+            ("path", "status"),
+            registry=self.registry,
+            buckets=LATENCY_BUCKETS,
         )
 
     def set(self, version: str, values: dict) -> None:

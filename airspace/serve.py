@@ -2,11 +2,15 @@
 
     GET /health    200 once the model is loaded, 503 before (use it as the readiness probe)
     GET /forecast  forecast from the latest bucket that has a full hour of history
+    POST /predict  forecast from five counts sent by the caller
     GET /metrics   model quality, data freshness and request counts, for Prometheus
 
 The model comes from the MLflow registry (``MODEL_NAME`` at alias ``MODEL_ALIAS``) and is loaded
 once, in the background, retrying until MLflow answers. The curated series is read again on every
 request, so a fresh run of ``airspace.curate`` shows up without a restart.
+
+Every request except /health and /metrics writes one JSON line to stdout, with the same request ID
+as the response's X-Request-ID header. The lines never contain the payload.
 
 Usage: python -m airspace.serve   (MLflow server running and a model registered, see README)
 
@@ -14,31 +18,40 @@ Settings (environment): MLFLOW_TRACKING_URI, MODEL_NAME, MODEL_ALIAS, DATA_DIR, 
 FORECAST_STALE_MINUTES, MODEL_RETRY_SECONDS, METRICS_REFRESH_SECONDS.
 """
 
+import json
 import logging
 import os
+import sys
 import threading
 import time
+import uuid
 from collections.abc import Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Annotated
 
 import mlflow
 import mlflow.spark
 import uvicorn
 from fastapi import FastAPI, HTTPException, Request, Response
+from fastapi.exception_handlers import http_exception_handler, request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from prometheus_client import CONTENT_TYPE_LATEST
+from pydantic import AwareDatetime, BaseModel, Field
 from pyspark.ml import PipelineModel
 from pyspark.sql import DataFrame, SparkSession
 from pyspark.sql import functions as F
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from airspace import train
 from airspace.metrics import Metrics, score_last_day
 from airspace.spark import get_spark
 
 log = logging.getLogger("airspace.serve")
+access_log = logging.getLogger("airspace.access")
 
 SERIES_FILE = Path("curated") / "airborne_15min.parquet"
 HORIZON_MINUTES = train.HORIZON * 15
@@ -46,7 +59,9 @@ HORIZON_MINUTES = train.HORIZON * 15
 DEFAULT_STALE_MINUTES = 45
 DEFAULT_RETRY_SECONDS = 10
 DEFAULT_METRICS_SECONDS = 60
-PATHS = {"/health", "/forecast", "/metrics"}
+PATHS = {"/health", "/forecast", "/predict", "/metrics"}
+UNLOGGED_PATHS = {"/health", "/metrics"}  # called every few seconds by Kubernetes and Prometheus
+BUCKET_SECONDS = 15 * 60
 
 
 @dataclass(frozen=True)
@@ -58,6 +73,21 @@ class LoadedModel:
 
     def info(self) -> dict:
         return {"name": self.name, "version": self.version, "run_id": self.run_id}
+
+
+class PredictRequest(BaseModel):
+    """The last hour of traffic, which is all the model looks at."""
+
+    time: AwareDatetime = Field(
+        description="When the last count was taken, with a time zone",
+        examples=["2026-12-18T19:45:00Z"],
+    )
+    airborne: list[Annotated[float, Field(ge=0, allow_inf_nan=False)]] = Field(
+        min_length=5,
+        max_length=5,
+        description="Airborne aircraft 60, 45, 30, 15 and 0 minutes before that time",
+        examples=[[609, 581, 565, 542, 556]],
+    )
 
 
 def load_registered_model() -> LoadedModel:
@@ -82,6 +112,15 @@ def predict_latest(model: PipelineModel, series: DataFrame) -> dict | None:
     """Time, current count and forecast for the latest usable bucket, or None without one."""
     row = model.transform(latest_features(series)).select("t", "current", "prediction").first()
     return None if row is None else row.asDict()
+
+
+def series_from_counts(spark: SparkSession, end: float, counts: list[float]) -> DataFrame:
+    """A curated series made of these counts, 15 minutes apart, the last one at ``end``."""
+    first = int(end) - (len(counts) - 1) * BUCKET_SECONDS
+    rows = [(first + i * BUCKET_SECONDS, float(count)) for i, count in enumerate(counts)]
+    return spark.createDataFrame(rows, "t long, airborne double").selectExpr(
+        "timestamp_seconds(t) AS bucket_start", "airborne"
+    )
 
 
 def utc_iso(epoch_seconds: float) -> str:
@@ -162,18 +201,49 @@ def create_app(
     app = FastAPI(title="Airspace forecast", lifespan=lifespan)
 
     @app.middleware("http")
-    async def count_requests(request: Request, call_next):
+    async def record_request(request: Request, call_next):
         # One series per known path: any other path would let callers create unlimited series.
         path = request.url.path if request.url.path in PATHS else "other"
+        request_id = uuid.uuid4().hex
+        request.state.reason = None  # the error handlers below fill it in
         start = time.perf_counter()
         status = 500
         try:
             response = await call_next(request)
             status = response.status_code
+            response.headers["X-Request-ID"] = request_id
             return response
+        except Exception as error:
+            request.state.reason = type(error).__name__
+            raise
         finally:
+            seconds = time.perf_counter() - start
             metrics.requests.labels(path, status).inc()
-            metrics.latency.labels(path).observe(time.perf_counter() - start)
+            metrics.latency.labels(path, status).observe(seconds)
+            if path not in UNLOGGED_PATHS:
+                entry = {
+                    "time": datetime.now(UTC).isoformat(timespec="milliseconds"),
+                    "request_id": request_id,
+                    "method": request.method,
+                    "path": request.url.path,
+                    "status": status,
+                    "duration_ms": round(seconds * 1000, 1),
+                    "reason": request.state.reason,
+                }
+                access_log.info(json.dumps(entry))
+
+    @app.exception_handler(StarletteHTTPException)
+    async def note_http_error(request: Request, error: StarletteHTTPException):
+        request.state.reason = str(error.detail)
+        return await http_exception_handler(request, error)
+
+    @app.exception_handler(RequestValidationError)
+    async def note_invalid_request(request: Request, error: RequestValidationError):
+        # Which field and which rule, not the value that was sent.
+        request.state.reason = "; ".join(
+            f"{'.'.join(str(part) for part in e['loc'])}: {e['type']}" for e in error.errors()
+        )
+        return await request_validation_exception_handler(request, error)
 
     @app.get("/metrics", include_in_schema=False)
     def prometheus_metrics():
@@ -212,15 +282,37 @@ def create_app(
             "model": loaded.info(),
         }
 
+    @app.post("/predict")
+    def predict(body: PredictRequest):
+        loaded = state["model"]
+        if loaded is None:
+            raise HTTPException(503, "The model is not loaded yet; see /health.")
+
+        series = series_from_counts(state["spark"], body.time.timestamp(), body.airborne)
+        row = predict_latest(loaded.model, series)
+        return {
+            "forecast_for": utc_iso(row["t"] + HORIZON_MINUTES * 60),
+            "horizon_minutes": HORIZON_MINUTES,
+            "current_airborne": row["current"],
+            "forecast_airborne": row["prediction"],
+            "model": loaded.info(),
+        }
+
     return app
 
 
 def main():
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
+    # The access lines are complete JSON documents: no prefix, and not repeated by the root logger.
+    lines = logging.StreamHandler(sys.stdout)
+    lines.setFormatter(logging.Formatter("%(message)s"))
+    access_log.addHandler(lines)
+    access_log.propagate = False
     uvicorn.run(
         create_app(),
         host=os.environ.get("HOST", "127.0.0.1"),
         port=int(os.environ.get("PORT", "8000")),
+        access_log=False,  # replaced by the JSON lines
     )
 
 
