@@ -1,3 +1,5 @@
+# Paused: a limit of 0 stops version-update PRs. To resume, set the three limits back to 5.
+# Security-update PRs are not controlled here but in the repository settings.
 version: 2
 
 updates:
@@ -6,7 +8,7 @@ updates:
     directory: /
     schedule:
       interval: weekly
-    open-pull-requests-limit: 5
+    open-pull-requests-limit: 0
     groups:
       python-minor-patch:
         update-types: [minor, patch]
@@ -22,6 +24,7 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    open-pull-requests-limit: 0
     groups:
       actions:
         patterns: ["*"]
@@ -35,6 +38,7 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    open-pull-requests-limit: 0
     ignore:
       # Stay on Python 3.12, like .python-version; new 3.12 digests are still proposed.
       - dependency-name: python
