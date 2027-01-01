@@ -64,6 +64,8 @@ addopts = "-ra --strict-markers"
 
 [tool.coverage.run]
 branch = true
+# Measure every project file, so one that no test imports shows as 0% instead of being absent.
+source = ["."]
 omit = ["tests/*"]
 
 [tool.coverage.report]
